@@ -1,0 +1,37 @@
+{
+  "feature_name": "shape-editing",
+  "created_at": "2026-11-29T00:00:00Z",
+  "updated_at": "2026-11-29T12:00:00Z",
+  "language": "ja",
+  "phase": "requirements-generated",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": false
+    },
+    "design": {
+      "generated": false,
+      "approved": false
+    },
+    "tasks": {
+      "generated": false,
+      "approved": false
+    }
+  },
+  "approval_basis": "第2版。依頼者の回答を決定1〜8として反映し、未決事項は無い（2026-11-29）。要件全体の承認は、実装開始の指示を受けた時点で記録する",
+  "ready_for_implementation": false,
+  "depends_on": "release-binaries",
+  "documents": {
+    "requirements": [
+      "requirements.md",
+      "requirements-lightness.md",
+      "requirements-a.md",
+      "requirements-b.md",
+      "requirements-c.md",
+      "requirements-later.md"
+    ],
+    "ux": "ux.md",
+    "design": [],
+    "tasks": []
+  }
+}

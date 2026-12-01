@@ -945,7 +945,10 @@ fn duplicate_many(session: &mut Session, roots: &[NodeId]) {
         shift += len;
     }
     let select = primary_copy.or(copies.last().copied());
-    let step = Step::new("複製", vec![Edit::InsertMany { cuts }], select).with_selection(before);
+    // やり直しの後も、写しの全部を選ぶ（付けないと、基準の写し1個だけになる）。
+    let step = Step::new("複製", vec![Edit::InsertMany { cuts }], select)
+        .with_selection(before)
+        .with_selection_after(copies.clone());
     if execute(session, step).is_none() {
         return;
     }

@@ -153,6 +153,9 @@ pub fn select_all(session: &mut Session) {
         .filter(|id| review.visibility.effective(*id))
         .collect();
     let Some(&last) = ids.last() else {
+        // 見えない部品を選んだままにしない（続く削除や複製が、見えない部品に当たる）。
+        set_selection(session, SelectionSet::default());
+        session.selected_annotation = None;
         session.status_text = "選べる部品がありません".to_owned();
         return;
     };

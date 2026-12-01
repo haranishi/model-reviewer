@@ -469,19 +469,40 @@ fn duplicate_copies_every_root_once() {
             }
         }
         let count = copies.len();
-        // 複製の直後は、写しの全部を選ぶ（やり直しの後は、基準の写し1個）。
+        // 複製の直後も、やり直しの後も、写しの全部を選ぶ（共通の要件2.2）。
         let mut session = session;
-        assert_eq!(names(&session).len(), 1, "{case}");
+        let redone = names(&session);
+        assert_eq!(redone.len(), count, "{case}");
+        assert!(redone.iter().all(|name| name.ends_with("コピー")), "{case}");
+        let primary_after_redo = session.selection;
         session.apply(Command::Undo);
         select(&mut session, &ids);
         session.apply(Command::DuplicateSelected);
         let selected = names(&session);
         assert_eq!(selected.len(), count, "{case}");
         assert!(selected.iter().all(|name| name.ends_with("コピー")));
+        assert_eq!(session.selection, primary_after_redo, "{case}: 基準が違う");
         if case == "複数" {
             assert_eq!(session.status_text, "部品 2 個を複製しました");
         }
     }
+}
+
+/// 全部を非表示にした後の全選択は、見えない部品を選んだままにしない（そのまま削除できてしまう）。
+#[test]
+fn select_all_with_nothing_visible_clears_the_selection() {
+    let mut session = sample_session();
+    session.apply(Command::SelectAll);
+    session.apply(Command::HideSelected);
+    assert!(!picked(&session).is_empty());
+    session.apply(Command::SelectAll);
+    assert_eq!(session.status_text, "選べる部品がありません");
+    assert!(picked(&session).is_empty());
+    assert_eq!(session.selection, None);
+    let count = session.doc.as_ref().unwrap().node_count();
+    session.apply(Command::DeleteSelected);
+    assert_eq!(session.doc.as_ref().unwrap().node_count(), count);
+    assert_eq!(session.history.len(), 1);
 }
 
 #[test]

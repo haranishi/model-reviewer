@@ -14,7 +14,7 @@ use gltf::json::{Accessor, Root};
 use model_reviewer_core::math::Aabb;
 use model_reviewer_core::scene::{
     Draw, ImageSkipReason, LoadWarning, Model, ModelStats, Node, NodeId, PrimId, Primitive,
-    SourceFacts, Vertex,
+    SkinJoints, SourceFacts, Vertex,
 };
 use model_reviewer_core::texture::{
     IDENTITY_TRANSFORM, ImageHash, ImageId, ImageInfo, ImageSource, Mime, Mip, Sampling, TexId,
@@ -142,6 +142,23 @@ fn assemble_with_sources(
         source: SourceFacts {
             fixed_parents,
             moving_nodes,
+            skins: root
+                .skins
+                .iter()
+                .map(|skin| {
+                    Ok(SkinJoints {
+                        joints: skin
+                            .joints
+                            .iter()
+                            .map(|joint| u32_index(joint.value()))
+                            .collect::<Result<_, LoadError>>()?,
+                        skeleton: skin
+                            .skeleton
+                            .map(|node| u32_index(node.value()))
+                            .transpose()?,
+                    })
+                })
+                .collect::<Result<_, LoadError>>()?,
             other_scene_nodes: inspect::other_scene_nodes(root),
             other_scene_roots: inspect::other_scene_roots(root),
             payload_nodes: opened.payload_nodes.clone(),

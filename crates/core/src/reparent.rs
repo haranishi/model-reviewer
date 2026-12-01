@@ -35,6 +35,10 @@ pub enum Refusal {
     FixedParent { name: Arc<str> },
     /// 移すと、祖先（骨・アニメーションの対象）から継ぐ動きが変わる。
     InheritedMotion { name: Arc<str> },
+    /// 移すと、1つのスキンの骨が共通の根を持たなくなる。
+    SplitsSkin { name: Arc<str> },
+    /// 移すと、中の骨が、スキンの指す骨組みの根（`skeleton`）の下から出る。
+    LeavesSkeleton { name: Arc<str> },
     /// ばらす対象が形状を持つ。
     HasShape { name: Arc<str> },
     /// ばらす対象に子が無い。
@@ -64,6 +68,12 @@ impl Refusal {
             }
             Self::InheritedMotion { name } => format!(
                 "「{name}」は移せません。骨やアニメーションで動く部品の中と外をまたぐと、再生したときの動きが変わります"
+            ),
+            Self::SplitsSkin { name } => format!(
+                "「{name}」は移せません。中の骨が、同じスキンのほかの骨と別の枝に分かれ、書き出したファイルが読めなくなります"
+            ),
+            Self::LeavesSkeleton { name } => format!(
+                "「{name}」は移せません。中の骨が、スキンの決めた骨組みの根の外へ出て、書き出したファイルが読めなくなります"
             ),
             Self::HasShape { name } => format!("「{name}」は形を持つ部品なので、ばらせません"),
             Self::NoChildren { name } => {
@@ -259,7 +269,77 @@ pub fn into_parent(
             after,
         });
     }
+    skins_kept(doc, roots, parent)?;
     Ok(moved)
+}
+
+/// `roots`（番号の昇順）を `parent` の子へ移した後も、スキンごとに、骨が共通の根を持ち、
+/// `skeleton` があればその下に残るか。glTF の決まりで、破ると書き出したファイルをほかの
+/// ソフトが読めない。骨そのものは親を替えられないが、骨を含む枝ごと移すと破れる。もともと
+/// 守れていないスキンは、ここでは止めない。ファイルにある部品だけを見る（写しは骨ではない）。
+fn skins_kept(doc: &Document, roots: &[NodeId], parent: Option<NodeId>) -> Result<(), Refusal> {
+    let skins = &doc.base().source.skins;
+    if skins.is_empty() {
+        return Ok(());
+    }
+    debug_assert!(roots.is_sorted());
+    // 上へたどって、いまの最上位と、通った「移す根」を返す。
+    let trace = |from: NodeId| -> (NodeId, Option<NodeId>) {
+        let (mut at, mut carried) = (from, None);
+        loop {
+            if roots.binary_search(&at).is_ok() {
+                carried = Some(at);
+            }
+            match doc.parent(at) {
+                Some(up) => at = up,
+                None => return (at, carried),
+            }
+        }
+    };
+    let name = |id: NodeId| -> Arc<str> {
+        doc.node(id)
+            .map_or_else(|| Arc::from(""), |node| Arc::clone(&node.name))
+    };
+    let target_top = parent.map(|id| trace(id).0);
+    for skin in skins {
+        let skeleton = skin.skeleton.and_then(|file| doc.find_file_index(file));
+        // 最初の骨の（今の最上位、移した後の最上位、通った移す根）。
+        let mut first: Option<(NodeId, NodeId, Option<NodeId>)> = None;
+        let mut was_common = true;
+        let mut split: Option<NodeId> = None;
+        for &file in &skin.joints {
+            let Some(joint) = doc.find_file_index(file) else {
+                continue;
+            };
+            let (top, carried) = trace(joint);
+            // 最上位へ移す根は、それ自身が最上位になる。
+            let after = carried.map_or(top, |root| target_top.unwrap_or(root));
+            match first {
+                None => first = Some((top, after, carried)),
+                Some((first_top, first_after, first_carried)) => {
+                    was_common &= top == first_top;
+                    if after != first_after && split.is_none() {
+                        split = carried.or(first_carried);
+                    }
+                }
+            }
+            let (Some(root), Some(skeleton)) = (carried, skeleton) else {
+                continue;
+            };
+            // 骨組みの根ごと移すなら、中の関係は変わらない。
+            if !doc.subtree(skeleton).contains(&joint.0) || doc.subtree(root).contains(&skeleton.0)
+            {
+                continue;
+            }
+            if !parent.is_some_and(|to| doc.subtree(skeleton).contains(&to.0)) {
+                return Err(Refusal::LeavesSkeleton { name: name(root) });
+            }
+        }
+        if let (true, Some(root)) = (was_common, split) {
+            return Err(Refusal::SplitsSkin { name: name(root) });
+        }
+    }
+    Ok(())
 }
 
 /// まとめ役 `group` の子の全部を、`group` の親の子へ出すときの並び。逆行列を使わず、
@@ -295,7 +375,7 @@ pub fn out_of_group(doc: &Document, group: NodeId) -> Result<Vec<Moved>, Refusal
         .and_then(|id| doc.node(id))
         .map_or(Affine3A::IDENTITY, |parent| parent.world);
     let mut moved = Vec::with_capacity(children.len());
-    for child_id in children {
+    for &child_id in &children {
         let Some(child) = doc.node(child_id) else {
             return Err(Refusal::Nothing);
         };
@@ -328,6 +408,8 @@ pub fn out_of_group(doc: &Document, group: NodeId) -> Result<Vec<Moved>, Refusal
             after,
         });
     }
+    // まとめ役が最上位で、骨が別々の子の中にあると、ばらした後は共通の根が無くなる。
+    skins_kept(doc, &children, node.parent)?;
     Ok(moved)
 }
 
@@ -513,6 +595,64 @@ mod tests {
         ));
         assert!(into_parent(&doc, &[NodeId(2)], None).is_ok());
         assert!(into_parent(&doc, &[NodeId(8)], Some(NodeId(1))).is_ok());
+    }
+
+    /// 骨を含む枝を移して、1つのスキンの骨が共通の根を持たなくなる・骨組みの根の外へ出るなら
+    /// 断る。骨が同じ根の下に残る移し方と、根ごとの移動は通す。
+    #[test]
+    fn joints_of_one_skin_keep_a_common_root() {
+        use crate::scene::SkinJoints;
+        let name = |text: &str| -> Arc<str> { Arc::from(text) };
+        // 骨は「先」（脚の下）と「中」（まとめの下）。共通の根は「台」。
+        let doc = sample_with(SourceFacts {
+            fixed_parents: vec![2, 4],
+            moving_nodes: vec![2, 4],
+            skins: vec![SkinJoints {
+                joints: vec![2, 4],
+                skeleton: None,
+            }],
+            ..SourceFacts::default()
+        });
+        let split = Err(Refusal::SplitsSkin { name: name("脚") });
+        assert_eq!(into_parent(&doc, &[NodeId(1)], None), split);
+        assert_eq!(into_parent(&doc, &[NodeId(1)], Some(NodeId(8))), split);
+        // 2本とも最上位へ出すと、別々の根になる（名前は、当たった枝のどちらか）。
+        assert!(matches!(
+            into_parent(&doc, &[NodeId(1), NodeId(3)], None),
+            Err(Refusal::SplitsSkin { .. })
+        ));
+        assert!(matches!(
+            out_of_group(&doc, NodeId(0)),
+            Err(Refusal::SplitsSkin { .. })
+        ));
+        assert!(into_parent(&doc, &[NodeId(1)], Some(NodeId(3))).is_ok());
+        assert!(into_parent(&doc, &[NodeId(1), NodeId(3)], Some(NodeId(8))).is_ok());
+        assert!(into_parent(&doc, &[NodeId(0)], Some(NodeId(8))).is_ok());
+        assert!(into_parent(&doc, &[NodeId(8)], Some(NodeId(0))).is_ok());
+        // 骨組みの根（台）が決まっているスキン。骨を含む枝は、その下から出せない。
+        let doc = sample_with(SourceFacts {
+            fixed_parents: vec![0, 2],
+            skins: vec![SkinJoints {
+                joints: vec![2],
+                skeleton: Some(0),
+            }],
+            ..SourceFacts::default()
+        });
+        assert_eq!(
+            into_parent(&doc, &[NodeId(1)], None),
+            Err(Refusal::LeavesSkeleton { name: name("脚") })
+        );
+        assert!(into_parent(&doc, &[NodeId(1)], Some(NodeId(3))).is_ok());
+        // もともと共通の根が無いスキン（先と札）は、ここでは止めない。
+        let doc = sample_with(SourceFacts {
+            fixed_parents: vec![2, 6],
+            skins: vec![SkinJoints {
+                joints: vec![2, 6],
+                skeleton: None,
+            }],
+            ..SourceFacts::default()
+        });
+        assert!(into_parent(&doc, &[NodeId(1)], None).is_ok());
     }
 
     /// ほかのシーンも使う部品の写しは、新しいノードとして書き出す。写しの中の削除や付け替えは

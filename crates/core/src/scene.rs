@@ -177,6 +177,8 @@ pub struct SourceFacts {
     /// 位置・回転・大きさのアニメーションの対象。子孫はこの動きを継ぐ。モーフの重みだけの
     /// 対象とスキンを持つだけのノードは、自分の変形が変わらないので入れない。
     pub moving_nodes: Vec<u32>,
+    /// スキンごとの骨。付け替えの後も、1つのスキンの骨が共通の根を持つかを確かめるのに使う。
+    pub skins: Vec<SkinJoints>,
     /// 開いたシーンのほかのシーンからも届くノード（ファイルの中の番号。昇順）。この中の
     /// ノードの子の並びを変えると、編集していないシーンから部品が消える・現れる。
     pub other_scene_nodes: Vec<u32>,
@@ -186,6 +188,14 @@ pub struct SourceFacts {
     /// 名前・変形・子のほかにデータを持つノード（ファイルの中の番号。昇順）。カメラ・メッシュ
     /// （線や点だけで、描く形が無いものも）・スキン・拡張・`extras`。空のまとめ役ではない。
     pub payload_nodes: Vec<u32>,
+}
+
+/// 1つのスキンの骨（ファイルの中の番号）。glTF は、1つのスキンの骨が共通の根を持つことと、
+/// `skeleton` があればその下にあることを求める。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkinJoints {
+    pub joints: Vec<u32>,
+    pub skeleton: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

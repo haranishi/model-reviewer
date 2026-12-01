@@ -447,6 +447,15 @@ impl History {
         review: &mut ReviewState,
     ) -> Result<(Applied, Pushed), DocError> {
         let mut applied = apply_step(&mut step, true, doc, review)?;
+        // 1回分だけで記録の上限を超える操作は、取り消せなくなるので行わない。大きさは反映して
+        // 初めて決まる（消した枝の中身を持つ）ので、反映した分を戻して断る。戻せなかった
+        // ときだけ、前の決まり（積んで履歴を空にする）に従う。
+        if step.bytes() > self.byte_limit
+            && self.step_limit > 0
+            && apply_step(&mut step, false, doc, review).is_ok()
+        {
+            return Err(DocError::OverHistoryLimit);
+        }
         let pushed = self.push(step);
         applied.doc_rev = self.doc_rev;
         applied.review_rev = self.review_rev;
@@ -466,6 +475,8 @@ impl History {
                 applied.review_rev = self.review_rev;
                 self.bytes += step.bytes();
                 self.redo.push(step);
+                // 戻すと1回分の大きさが変わることがある（消した枝の中身を持ち直す）。
+                self.evict();
                 Some(applied)
             }
             Err(_) => {
@@ -589,6 +600,16 @@ impl History {
         }
         if drop_count > 0 {
             self.undo.drain(..drop_count);
+            self.bytes = total;
+        }
+        // 取り消しの列を空にしても収まらないときは、やり直しの列を遠い順に捨てる。
+        let mut drop_redo = 0;
+        while drop_redo < self.redo.len() && total > self.byte_limit {
+            total = total.saturating_sub(self.redo[drop_redo].bytes());
+            drop_redo += 1;
+        }
+        if drop_redo > 0 {
+            self.redo.drain(..drop_redo);
             self.bytes = total;
         }
     }
@@ -1182,15 +1203,14 @@ mod tests {
     }
 
     #[test]
-    fn oversized_recolor_runs_and_clears_history() {
+    fn oversized_recolor_is_refused_without_changes() {
         let mut doc = sample();
         let mut review = ReviewState::new(&doc);
         let mut history = History::with_limits(64, 10);
-        let (_, pushed) = history
-            .execute(recolor(&doc, NodeKey(0)), &mut doc, &mut review)
-            .unwrap();
-        assert_eq!(pushed, Pushed::ClearedTooLarge);
+        let before = doc.subtree_colors(NodeKey(2)).unwrap();
+        let refused = history.execute(recolor(&doc, NodeKey(0)), &mut doc, &mut review);
+        assert_eq!(refused.err(), Some(DocError::OverHistoryLimit));
         assert!(!history.can_undo());
-        assert_eq!(doc.subtree_colors(NodeKey(2)).unwrap()[0][0], PAINT[0]);
+        assert_eq!(doc.subtree_colors(NodeKey(2)).unwrap(), before);
     }
 }

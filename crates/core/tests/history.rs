@@ -681,21 +681,37 @@ fn limits_drop_the_oldest_steps_and_the_rest_still_undo() {
     assert_eq!(world.history.len(), 2);
     assert_eq!(world.history.bytes(), one * 2);
 
-    // 1回分だけで上限を超える操作は、実行したうえで履歴を空にする。
+    // 1回分だけで上限を超える操作は、何も変えずに断る（前は、実行したうえで履歴を空にした）。
     world.history = History::with_limits(one * 2, 500);
     world.add_note(1, "x");
+    let (nodes, held, notes) = (
+        world.doc.node_count(),
+        world.history.bytes(),
+        world.review.annotations.len(),
+    );
     let edit = Edit::remove_request(&world.doc, world.key(0)).unwrap();
-    let (applied, pushed) = world
-        .history
-        .execute(
-            Step::new("削除", vec![edit], None),
-            &mut world.doc,
-            &mut world.review,
-        )
-        .unwrap();
-    assert_eq!(pushed, Pushed::ClearedTooLarge);
-    assert!(applied.structure);
-    assert_eq!(world.doc.node_count(), 1, "削除は実行された");
+    let refused = world.history.execute(
+        Step::new("削除", vec![edit], None),
+        &mut world.doc,
+        &mut world.review,
+    );
+    assert_eq!(refused.err(), Some(DocError::OverHistoryLimit));
+    assert_eq!(world.doc.node_count(), nodes, "削除は行わない");
+    assert_eq!(world.review.annotations.len(), notes);
+    assert!(world.history.can_undo(), "前の操作は取り消せるまま");
+    assert_eq!(world.history.bytes(), held);
+
+    // 自分で適用してから積む操作（`push`）は、前の決まりのまま履歴を空にする。
+    let big = Step::new(
+        "名前の変更",
+        vec![Edit::Rename {
+            key: world.key(1),
+            before: "x".repeat(one as usize * 3).into(),
+            after: "y".into(),
+        }],
+        None,
+    );
+    assert_eq!(world.history.push(big), Pushed::ClearedTooLarge);
     assert!(!world.history.can_undo() && !world.history.can_redo());
     assert_eq!(world.history.bytes(), 0);
 }

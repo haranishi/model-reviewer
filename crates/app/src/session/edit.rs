@@ -30,6 +30,8 @@ pub const GIZMO_SIZE: f32 = 90.0;
 
 /// 履歴の上限で、それより前へ戻れなくなったときの知らせ。
 const CLEARED_TOO_LARGE: &str = "操作が大きいため、これより前へは戻せません";
+/// 1回分が取り消しの記録の上限に入らない操作を断るときの文。
+const OVER_HISTORY_LIMIT: &str = "操作が大きすぎて取り消しの記録に入らないため、行いませんでした。対象を減らして、何回かに分けてください";
 const NOT_FINITE: &str = "変形の結果が有限でないため、確定しませんでした";
 const ZERO_SIZE: &str = "大きさが0になるため、確定しませんでした";
 /// 複数の部品を、軸ごとに違う倍率で拡大しようとしたときの文。
@@ -668,6 +670,10 @@ pub(super) fn execute(session: &mut Session, step: Step) -> Option<Applied> {
             after_applied(session, &applied, Origin::Fresh, before);
             note_pushed(session, pushed);
             Some(applied)
+        }
+        Err(model_reviewer_core::doc::DocError::OverHistoryLimit) => {
+            session.status_text = OVER_HISTORY_LIMIT.to_owned();
+            None
         }
         Err(err) => {
             log::warn!("edit rejected: {err:?}");

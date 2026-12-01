@@ -142,12 +142,22 @@ fn color_marks_document_unexported() {
     session.apply(Command::Undo);
     assert!(!session.has_unsaved());
 
+    // 取り消しの記録に入らない大きさの操作は、行わない（色も削除も同じ）。
     session.history = History::with_limits(1, 1);
     session.apply(paint(9));
-    assert!(session.doc_unsaved());
+    assert!(!session.doc_unsaved());
     assert!(session.history.is_empty());
     assert!(
-        session.status_text.contains("戻せません"),
+        session.status_text.contains("取り消しの記録に入らない"),
+        "{}",
+        session.status_text
+    );
+    let nodes = session.doc.as_ref().unwrap().node_count();
+    session.apply(Command::DeleteSelected);
+    assert_eq!(session.doc.as_ref().unwrap().node_count(), nodes);
+    assert!(session.selection.is_some(), "選択も残る");
+    assert!(
+        session.status_text.contains("取り消しの記録に入らない"),
         "{}",
         session.status_text
     );

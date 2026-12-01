@@ -41,6 +41,8 @@ pub struct StlRequest {
     pub target: PathBuf,
     /// この作業で「開く」から開いたファイル。書き出し先にできない。
     pub forbidden: Vec<PathBuf>,
+    /// 作業中のファイル（書き出した GLB を含む作業の対象と、レビュー）。書き出し先にできない。
+    pub working: Vec<PathBuf>,
     /// 開いたモデルの形状と、足した形状（番号は、開いたモデルの分の後ろに続く）。
     pub base: Arc<Model>,
     pub added: Vec<Arc<Primitive>>,
@@ -207,7 +209,22 @@ fn run(
     wake: &Option<egui::Context>,
 ) -> Result<StlDone, End> {
     let destination = super::resolve_destination(&request.target)?;
-    check_destination(&request.forbidden, &request.target, &destination, history)?;
+    let check = || -> Result<(), End> {
+        if super::any_same_file(&request.forbidden, &request.target, &destination) {
+            return Err(ExportFailure::SameAsOpened.into());
+        }
+        if super::any_same_file(&request.working, &request.target, &destination) {
+            return Err(ExportFailure::SameAsWorking.into());
+        }
+        Ok(check_destination(
+            &request.forbidden,
+            &[],
+            &request.target,
+            &destination,
+            history,
+        )?)
+    };
+    check()?;
     if destination.is_dir() {
         return Err(End::Failed(StlFailure::Io(
             "保存先がフォルダです".to_owned(),
@@ -287,7 +304,7 @@ fn run(
     if cancel.load(Ordering::Relaxed) {
         return Err(End::Cancelled);
     }
-    check_destination(&request.forbidden, &request.target, &destination, history)?;
+    check()?;
     temp.replace(&destination)
         .map_err(|err| io_failure("保存先へ置き換えられませんでした", &err))?;
     sample(&mut peak_mem);

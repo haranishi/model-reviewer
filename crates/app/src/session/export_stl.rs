@@ -154,6 +154,7 @@ pub(super) fn export_stl(session: &mut Session, path: PathBuf, choice: StlChoice
     let request = StlRequest {
         target: path,
         forbidden: session.opened_files.clone(),
+        working: session.working_files(),
         base: doc.base().clone(),
         added: doc.added_primitives().to_vec(),
         parts: picked.parts,

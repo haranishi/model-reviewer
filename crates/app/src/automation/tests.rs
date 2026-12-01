@@ -1386,6 +1386,64 @@ fn streamed_state_matches_the_tree_byte_for_byte() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// 状態は、開いたファイル・作業中のファイルへ書かない。既存の状態は、書き終えてから置き換える。
+#[test]
+fn state_dump_protects_inputs_and_replaces_whole_files() {
+    use crate::command::Command;
+    let dir = scratch("state-guard");
+    let glb = dir.join("model.glb");
+    let original = model_reviewer_testdata::sample_glb();
+    fs::write(&glb, &original).unwrap();
+    let mut session = Session::default();
+    session.apply(Command::OpenModel(glb.clone()));
+    until(|| {
+        session.poll_loader();
+        session.model.is_some() && matches!(session.load, LoadPhase::Idle)
+    });
+
+    let refused = |session: &Session, target: &Path| {
+        let before = fs::read(target).unwrap();
+        let err = super::write_state(target, session).unwrap_err();
+        assert!(err.contains("書けません"), "{err}");
+        assert_eq!(fs::read(target).unwrap(), before);
+    };
+    refused(&session, &glb);
+    // 内容が同じ写しと、保存したレビューも守る。
+    let twin = dir.join("twin.json");
+    fs::write(&twin, &original).unwrap();
+    refused(&session, &twin);
+    let review = dir.join("review.json");
+    session.apply(Command::SaveReview(review.clone()));
+    assert!(review.is_file(), "{}", session.status_text);
+    refused(&session, &review);
+    // 画像の保存先も同じ確かめを通る。
+    assert!(session.check_output_path(&glb).is_err());
+    assert!(session.check_output_path(&dir.join("shot.png")).is_ok());
+
+    // 既存の状態は、同じフォルダの一時ファイルに書き終えてから名前を替える。
+    let state = dir.join("state.json");
+    fs::write(&state, b"old").unwrap();
+    #[cfg(unix)]
+    let before = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&state).unwrap());
+    super::write_state(&state, &session).unwrap();
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    assert_eq!(written["source_kind"], "glb");
+    #[cfg(unix)]
+    assert_ne!(
+        std::os::unix::fs::MetadataExt::ino(&fs::metadata(&state).unwrap()),
+        before,
+        "既存のファイルを直接切り詰めている"
+    );
+    let leftovers = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .count();
+    assert_eq!(leftovers, 0);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn select_parts_parses_a_stride() {
     let dir = scratch("parse-select-parts");

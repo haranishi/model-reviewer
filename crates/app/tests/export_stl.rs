@@ -273,6 +273,48 @@ fn opened_and_protected_files_are_refused() {
     assert!(!session.export_failed());
 }
 
+/// 書き出した GLB（作業の対象）と、保存した・読み込んだレビューは、STL の保存先にできない。
+#[test]
+fn working_glb_and_reviews_are_refused() {
+    let dir = scratch("working");
+    let (mut session, _) = open_sample(&dir);
+    let refused = |session: &mut Session, target: &Path| {
+        let before = std::fs::read(target).unwrap();
+        export(session, target, MM_Z);
+        assert!(session.export_copy.is_none(), "{}", target.display());
+        let reason = session.export_copy_error.clone().unwrap();
+        assert!(reason.contains("別の名前を選んでください"), "{reason}");
+        assert_eq!(std::fs::read(target).unwrap(), before);
+        assert!(!has_tmp_files(target.parent().unwrap()));
+    };
+
+    let work = dir.join("work.glb");
+    session.apply(Command::ExportGlb(work.clone()));
+    pump_export(&mut session);
+    assert_eq!(session.export_error(), None);
+    assert!(std::fs::read(&work).unwrap().starts_with(b"glTF"));
+    refused(&mut session, &work);
+
+    let review = dir.join("review.json");
+    session.apply(Command::SaveReview(review.clone()));
+    assert!(review.is_file(), "{}", session.status_text);
+    refused(&mut session, &review);
+    // GLB の書き出しも、保存したレビューを置き換えない。
+    let before = std::fs::read(&review).unwrap();
+    session.apply(Command::ExportGlb(review.clone()));
+    pump_export(&mut session);
+    assert!(session.export_error().is_some());
+    assert_eq!(std::fs::read(&review).unwrap(), before);
+
+    // 別の起動でレビューを読み込んだ場合。
+    let mut other = Session::default();
+    other.apply(Command::LoadReview(review.clone()));
+    pump_load(&mut other);
+    assert!(other.model.is_some(), "{}", other.status_text);
+    refused(&mut other, &review);
+    refused(&mut other, &work);
+}
+
 #[test]
 fn nothing_to_write_is_refused_without_a_file() {
     let dir = scratch("empty");

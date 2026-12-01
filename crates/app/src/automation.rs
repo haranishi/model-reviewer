@@ -771,6 +771,7 @@ impl Automation {
             }
             Op::Screenshot(path) => {
                 let resolved = self.resolve(&path)?;
+                session.check_output_path(&resolved)?;
                 let slot = Arc::new(Mutex::new(None));
                 let writer = Arc::clone(&slot);
                 ctx.request_screenshot(move |image| {

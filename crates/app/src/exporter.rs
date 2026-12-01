@@ -48,6 +48,8 @@ pub struct ExportRequest {
     pub scene: ExportScene,
     /// この作業で「開く」から開いたファイル。書き出し先にできない。
     pub forbidden: Vec<PathBuf>,
+    /// この作業で読み込んだ・保存したレビュー JSON。書き出し先にできない。
+    pub reviews: Vec<PathBuf>,
     /// 土台の種類。STL なら、読み直した STL から最小の GLB を合成して土台にする。
     pub base_kind: ExportBase,
 }
@@ -140,6 +142,10 @@ pub enum ExportFailure {
     BaseChanged,
     /// 保存先が「開く」で開いたファイルと同じ。
     SameAsOpened,
+    /// 保存先が、この作業で読み込んだ・保存したレビュー。
+    SameAsReview,
+    /// 保存先が、作業中のファイル（書き出した GLB かレビュー）。STL の書き出しが使う。
+    SameAsWorking,
     SameContentsAsOpened,
     Export(ExportError),
     Io(String),
@@ -155,6 +161,13 @@ impl ExportFailure {
             }
             Self::SameAsOpened => {
                 "開いたファイルへは書き出せません。別の名前を選んでください。".to_owned()
+            }
+            Self::SameAsReview => {
+                "レビューのファイルへは書き出せません。別の名前を選んでください。".to_owned()
+            }
+            Self::SameAsWorking => {
+                "作業中の GLB とレビューへは STL を書き出せません。別の名前を選んでください。"
+                    .to_owned()
             }
             Self::SameContentsAsOpened => "保存先の内容が、この起動で開いたモデルまたは貼った画像と一致します。別の名前を選んでください。".to_owned(),
             Self::Export(error) => error.message_ja(),
@@ -289,7 +302,13 @@ fn run_export(
     wake: &Option<egui::Context>,
 ) -> Result<ExportDone, ExportFailure> {
     let destination = resolve_destination(&request.target)?;
-    check_destination(&request.forbidden, &request.target, &destination, history)?;
+    check_destination(
+        &request.forbidden,
+        &request.reviews,
+        &request.target,
+        &destination,
+        history,
+    )?;
     if destination.is_dir() {
         return Err(ExportFailure::Io("保存先がフォルダです".to_owned()));
     }
@@ -383,7 +402,13 @@ fn run_export(
         .map_err(ExportFailure::Export)?;
     // 名前を付け替える直前にも、開いたファイルと重なっていないことを確かめる。
     let stamp = FileStamp::read(&temp.path);
-    check_destination(&request.forbidden, &request.target, &destination, history)?;
+    check_destination(
+        &request.forbidden,
+        &request.reviews,
+        &request.target,
+        &destination,
+        history,
+    )?;
     temp.replace(&destination).map_err(|err| {
         ExportFailure::Io(format!(
             "保存先へ置き換えられませんでした（{}）",
@@ -435,15 +460,16 @@ fn synthesize_from_stl(
 /// GLB と STL の書き出しが同じ関数を通す。
 fn check_destination(
     forbidden: &[PathBuf],
+    reviews: &[PathBuf],
     target: &Path,
     destination: &Path,
     history: &FileHistory,
 ) -> Result<(), ExportFailure> {
-    if forbidden
-        .iter()
-        .any(|opened| same_file(opened, target) || same_file(opened, destination))
-    {
+    if any_same_file(forbidden, target, destination) {
         return Err(ExportFailure::SameAsOpened);
+    }
+    if any_same_file(reviews, target, destination) {
+        return Err(ExportFailure::SameAsReview);
     }
     if history.protects_contents(destination).map_err(|err| {
         ExportFailure::Io(format!(
@@ -454,6 +480,12 @@ fn check_destination(
         return Err(ExportFailure::SameContentsAsOpened);
     }
     Ok(())
+}
+
+fn any_same_file(files: &[PathBuf], target: &Path, destination: &Path) -> bool {
+    files
+        .iter()
+        .any(|file| same_file(file, target) || same_file(file, destination))
 }
 
 fn resolve_destination(target: &Path) -> Result<PathBuf, ExportFailure> {

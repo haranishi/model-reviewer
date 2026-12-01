@@ -235,6 +235,8 @@ pub struct Session {
     pub(super) export_failed: bool,
     /// この作業で「開く」から開いたファイル。書き出し先にできない。
     pub(super) opened_files: Vec<PathBuf>,
+    /// この作業で読み込んだ・保存したレビュー JSON。モデルや状態の書き出し先にできない。
+    pub(super) review_files: Vec<PathBuf>,
     file_history: FileHistory,
     /// いまのモデルを読み込んだ後に1回以上書き出したか（`session.model` が今の土台と異なる）。
     pub(super) exported_since_load: bool,
@@ -350,6 +352,7 @@ impl Default for Session {
             export_error: None,
             export_failed: false,
             opened_files: Vec::new(),
+            review_files: Vec::new(),
             file_history: FileHistory::default(),
             exported_since_load: false,
             egui_ctx: None,
@@ -860,6 +863,47 @@ impl Session {
 
     pub fn opened_files(&self) -> &[PathBuf] {
         &self.opened_files
+    }
+
+    /// 作業中のファイル: いまの作業の対象（書き出した GLB を含む）と、読み込んだ・保存したレビュー。
+    /// GLB の書き出しだけは作業の対象へ書き直せるので、STL と状態の書き出しがこの一覧で断る。
+    pub(crate) fn working_files(&self) -> Vec<PathBuf> {
+        self.review_files
+            .iter()
+            .chain(self.model_ref.iter().map(|model| &model.path))
+            .filter(|path| !path.as_os_str().is_empty())
+            .cloned()
+            .collect()
+    }
+
+    /// 自動操作の出力（状態・画像）の保存先が、開いたファイル・作業中のファイルと、内容が開いた
+    /// モデルと同じファイルでないこと。
+    pub(crate) fn check_output_path(&self, path: &Path) -> Result<(), String> {
+        let taken = self
+            .opened_files
+            .iter()
+            .chain(&self.working_files())
+            .any(|file| crate::exporter::same_file(file, path));
+        let same_contents = self.file_history.protects_contents(path).map_err(|err| {
+            format!(
+                "保存先の内容を確認できません（{}）",
+                crate::loader::io_error_ja(&err)
+            )
+        })?;
+        if taken || same_contents {
+            return Err(format!(
+                "開いたファイルと作業中のファイルへは書けません: {}",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn remember_review_file(&mut self, path: &Path) {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !self.review_files.contains(&path) {
+            self.review_files.push(path);
+        }
     }
 
     pub(crate) fn set_egui_ctx(&mut self, ctx: &egui::Context) {

@@ -135,18 +135,11 @@ pub(in crate::automation) fn write_state(path: &Path, session: &Session) -> Resu
     let text = serde_json::to_string_pretty(&root)
         .map_err(|err| format!("JSONにできませんでした: {err}"))?;
     let needle = format!("\"nodes\": {}", Value::String(MARK.to_owned()));
+    session.check_output_path(path)?;
     let Some((head, tail)) = text.split_once(&needle) else {
         return write_json(path, &state_value(session));
     };
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|err| format!("フォルダを作れませんでした: {err}"))?;
-    }
-    let failed = |err: std::io::Error| format!("ファイルを書けませんでした: {err}");
-    let file = fs::File::create(path).map_err(failed)?;
-    let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
-    let mut body = || -> std::io::Result<()> {
+    write_replacing(path, |out| {
         out.write_all(head.as_bytes())?;
         out.write_all(b"\"nodes\": [")?;
         let mut count = 0_u64;
@@ -155,17 +148,36 @@ pub(in crate::automation) fn write_state(path: &Path, session: &Session) -> Resu
             if result.is_ok() {
                 result = out
                     .write_all(if count == 0 { b"\n" } else { b",\n" })
-                    .and_then(|()| row.write(&mut out));
+                    .and_then(|()| row.write(out));
                 count += 1;
             }
         });
         result?;
         out.write_all(if count == 0 { b"]" } else { b"\n  ]" })?;
         out.write_all(tail.as_bytes())?;
-        out.write_all(b"\n")?;
-        out.flush()
-    };
-    body().map_err(failed)
+        out.write_all(b"\n")
+    })
+}
+
+/// 同じフォルダの一時ファイルに書き終えてから、名前を替えて置く。途中で失敗したら一時ファイルを
+/// 消し、前からあるファイルはそのまま残す。名前が現れた時点で中身は全部そろっている
+/// （起動時間の測定は、この名前が現れるのを合図にする）。
+fn write_replacing(
+    path: &Path,
+    body: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> std::io::Result<()>,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| format!("フォルダを作れませんでした: {err}"))?;
+    }
+    let failed = |err: std::io::Error| format!("ファイルを書けませんでした: {err}");
+    let (file, temp) = crate::exporter::create_temp(path)?;
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
+    body(&mut out).and_then(|()| out.flush()).map_err(failed)?;
+    drop(out);
+    temp.replace(path).map_err(failed)
 }
 
 fn state_root(session: &Session, with_nodes: bool) -> Value {
@@ -612,21 +624,13 @@ pub(in crate::automation) fn save_png(path: &Path, image: &egui::ColorImage) -> 
 }
 
 pub(in crate::automation) fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|err| format!("フォルダを作れませんでした: {err}"))?;
-    }
     // 文字列に組み立てずに、ファイルへ流す。部品10万個の状態は 40 MB あり、起動時間の測定の
     // 合図にも使うので、同じ大きさの文字列をもう1つ持たない。書くバイト列は前と同じ。
     use std::io::Write as _;
-    let failed = |err: std::io::Error| format!("ファイルを書けませんでした: {err}");
-    let file = fs::File::create(path).map_err(failed)?;
-    let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
-    serde_json::to_writer_pretty(&mut writer, value)
-        .map_err(|err| format!("JSONにできませんでした: {err}"))?;
-    writer.write_all(b"\n").map_err(failed)?;
-    writer.flush().map_err(failed)
+    write_replacing(path, |writer| {
+        serde_json::to_writer_pretty(&mut *writer, value).map_err(std::io::Error::other)?;
+        writer.write_all(b"\n")
+    })
 }
 
 pub(in crate::automation) fn elapsed_ms(started: Option<Instant>) -> u64 {

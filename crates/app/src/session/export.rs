@@ -195,6 +195,7 @@ pub(super) fn export_glb(session: &mut Session, path: PathBuf) {
         target: path,
         scene: export_scene(doc),
         forbidden: session.opened_files.clone(),
+        reviews: session.review_files.clone(),
         base_kind: export_base(session),
     };
     session.export_error = None;

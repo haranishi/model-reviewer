@@ -42,7 +42,7 @@
 
 手順の `op` は `open_model`、`load_review`、`save_review`、`export_glb`、`export_stl`、`paste_texture`、`wait_idle`、`drag_view`、`drag_widget`、`scroll_view`、`click_view`、`click_widget`、`select_parts`、`hover_view`、`type_text`、`key`、`screenshot`、`dump_state`、`assert_state_equals`、`assert_state_value`、`sample`、`quit` です。`export_stl` は `unit`（mm・cm・m）・`up`（z・y）・`selected_only` を省略できます。断られても手順は止まらず、理由が状態の `export_copy_error` に入ります。`assert_state_value` は状態の1か所（`pointer` は `/export_copy/triangles` の形）を `equals` と比べます。`assert_state_equals` は `export_copy` を比べません。`select_parts` は部品を番号で選びます（`first` から `step` おきに `count` 個）。一覧は見えている行しか押せないので、重いモデルで多くを選ぶときに使います。
 
-`open_model` で STL を開くときの既定は `stl_unit: "mm"`、`stl_up: "z"` です。`dump_state` の `stl_up` は `"z"`・`"y"`、STL 以外は `null` です。`click_widget` と `drag_widget` は部品の位置が2回続けて同じになってから押し、`type_text` は入力欄に入力位置が来てから打ちます。
+`open_model` で STL を開くときの既定は `stl_unit: "mm"`、`stl_up: "z"` です。`dump_state` の `stl_up` は `"z"`・`"y"`、STL 以外は `null` です。`dump_state` と `screenshot` は、開いたファイルと作業中のファイル（書き出した GLB・レビュー）へは書かず、手順を失敗にします。状態は一時ファイルに書き終えてから名前を替えます。`click_widget` と `drag_widget` は部品の位置が2回続けて同じになってから押し、`type_text` は入力欄に入力位置が来てから打ちます。
 
 終了コードは成功が 0、失敗・時間切れが 1 です。`report.json` に各手順の結果と性能値が残ります。`sample`（`label` と待つフレーム数 `frames`）やドラッグの `sample_every` は、常駐メモリ・フレームの CPU 時間・転送バイト数・描画回数・履歴の大きさなどを `samples` に記録します。
 

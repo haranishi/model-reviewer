@@ -1013,6 +1013,90 @@ fn kittest_runs_dump_assert_and_quit() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 手順を最後まで流す。終了報告が現れるか、`frames` フレームが過ぎるまで。
+fn run_script(script: &Path, out: &Path, frames: usize) {
+    let launch = parse_args([
+        "model-reviewer",
+        "--script",
+        script.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ])
+    .unwrap();
+    let before = fs::read(out.join("report.json")).ok();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .with_max_steps(8)
+        .build_eframe(|cc| crate::App::new(cc, launch));
+    for _ in 0..frames {
+        harness.run_steps(1);
+        if fs::read(out.join("report.json")).ok() != before {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn report_of(out: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(out.join("report.json")).unwrap()).unwrap()
+}
+
+/// 手順の出力と終了報告は、読み込み中の入力・手順のファイル自身・報告の書き先を置き換えない。
+/// 入力は、読み込みが終わる前（`wait_idle` を挟まない次の手順）から守る。
+#[test]
+fn script_outputs_keep_loading_inputs_the_script_and_the_report() {
+    let _guard = exit_lock();
+    let dir = scratch("output-guard");
+    let out = dir.join("out");
+    let glb = dir.join("a.glb");
+    let original = model_reviewer_testdata::sample_glb();
+    fs::write(&glb, &original).unwrap();
+    let script = dir.join("steps.json");
+
+    // 読み込みを受け付けた直後に、同じ名前へ状態を書く。
+    let steps = r#"{"steps":[
+        {"op":"open_model","path":"a.glb"},
+        {"op":"dump_state","path":"a.glb","relative_to":"script"},
+        {"op":"quit"}]}"#;
+    fs::write(&script, steps).unwrap();
+    run_script(&script, &out, 500);
+    assert_eq!(fs::read(&glb).unwrap(), original, "入力が状態に置き換わった");
+    let report = report_of(&out);
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["steps"][1]["status"], "failed", "{report}");
+
+    // 手順のファイル自身と、終了報告の書き先は、どの出力にも使えない。
+    for step in [
+        r#"{"op":"dump_state","path":"steps.json","relative_to":"script"}"#,
+        r#"{"op":"save_review","path":"report.json"}"#,
+        r#"{"op":"export_stl","path":"report.json"}"#,
+        r#"{"op":"screenshot","path":"report.json"}"#,
+    ] {
+        let steps = format!(
+            r#"{{"steps":[{{"op":"open_model","path":"a.glb"}},{{"op":"wait_idle"}},{step},{{"op":"quit"}}]}}"#
+        );
+        fs::write(&script, &steps).unwrap();
+        run_script(&script, &out, 2000);
+        assert_eq!(fs::read_to_string(&script).unwrap(), steps, "{step}");
+        let report = report_of(&out);
+        assert_eq!(report["ok"], false, "{step}: {report}");
+        assert_eq!(report["steps"][2]["status"], "failed", "{step}: {report}");
+        let message = report["steps"][2]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("書けません"), "{step}: {message}");
+    }
+
+    // 手順のファイルが報告の書き先にあるときは、報告を書かず、終了コードを失敗にする
+    // （手順は成功しているので、報告を書けなかったことだけが失敗の理由になる）。
+    let inside = out.join("report.json");
+    let steps = r#"{"steps":[{"op":"quit"}]}"#;
+    fs::write(&inside, steps).unwrap();
+    run_script(&inside, &out, 20);
+    assert_eq!(fs::read_to_string(&inside).unwrap(), steps);
+    assert_eq!(super::exit_code(), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn quit_and_the_end_of_a_script_wait_for_a_running_export() {
     use std::sync::Arc;

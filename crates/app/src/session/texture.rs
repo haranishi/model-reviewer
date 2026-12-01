@@ -391,6 +391,7 @@ pub(super) fn paste_at(
     deadline: Instant,
 ) {
     session.paste_error = None;
+    session.accept_input(&path);
     let doc = session.doc.as_ref().unwrap();
     let resident = doc
         .images()

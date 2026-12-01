@@ -235,6 +235,10 @@ pub struct Session {
     pub(super) export_failed: bool,
     /// この作業で「開く」から開いたファイル。書き出し先にできない。
     pub(super) opened_files: Vec<PathBuf>,
+    /// 読み込みを受け付けたファイル（モデルと貼る画像。読み込みの途中・失敗したものも含む）。
+    /// `opened_files` は読み込みが終わってから増えるので、その前に自動操作の出力（状態・画像・
+    /// 終了報告）が入力を置き換えないよう、受け付けた時点でここへ入れる。
+    pub(super) accepted_inputs: Vec<PathBuf>,
     /// この作業で読み込んだ・保存したレビュー JSON。モデルや状態の書き出し先にできない。
     pub(super) review_files: Vec<PathBuf>,
     file_history: FileHistory,
@@ -352,6 +356,7 @@ impl Default for Session {
             export_error: None,
             export_failed: false,
             opened_files: Vec::new(),
+            accepted_inputs: Vec::new(),
             review_files: Vec::new(),
             file_history: FileHistory::default(),
             exported_since_load: false,
@@ -886,6 +891,7 @@ impl Session {
         let taken = self
             .opened_files
             .iter()
+            .chain(&self.accepted_inputs)
             .chain(&self.working_files())
             .any(|file| crate::exporter::same_file(file, path));
         let same_contents = self.file_history.protects_contents(path).map_err(|err| {
@@ -901,6 +907,17 @@ impl Session {
             ));
         }
         Ok(())
+    }
+
+    /// 読み込みを受け付けたファイルを、自動操作の出力から守る一覧へ入れる。
+    pub(super) fn accept_input(&mut self, path: &Path) {
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !self.accepted_inputs.contains(&path) {
+            self.accepted_inputs.push(path);
+        }
     }
 
     pub(super) fn remember_review_file(&mut self, path: &Path) {
@@ -1250,6 +1267,7 @@ impl Session {
         if expected_identity.is_some() {
             self.protect_document(&path);
         }
+        self.accept_input(&path);
         self.keys.clear_pending();
         self.generation = self.generation.wrapping_add(1);
         self.loader = None;

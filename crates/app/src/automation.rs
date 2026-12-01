@@ -12,7 +12,7 @@
 //! ビュー座標は部品矩形の中の 0〜1。角度の状態は `OrbitCamera` のラジアンのまま書く。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -321,9 +321,14 @@ struct ScriptRun {
     started: Instant,
 }
 
+/// 終了報告のファイル名（`--out` の直下）。
+const REPORT_NAME: &str = "report.json";
+
 pub struct Automation {
     active: bool,
     out_dir: Option<PathBuf>,
+    /// 手順のファイル。出力と終了報告が置き換えないように覚える。
+    script_path: Option<PathBuf>,
     error: Option<String>,
     run: Option<ScriptRun>,
     saw_hook: bool,
@@ -340,6 +345,7 @@ impl Automation {
         let mut automation = Self {
             active: launch.script.is_some(),
             out_dir: launch.out.clone(),
+            script_path: launch.script.clone(),
             error: None,
             run: None,
             saw_hook: false,
@@ -603,16 +609,16 @@ impl Automation {
                 self.mark_ok();
             }
             Op::SaveReview(path) => {
-                session.apply(Command::SaveReview(self.resolve(&path)?));
+                session.apply(Command::SaveReview(self.resolve_output(&path)?));
                 self.mark_ok();
             }
             Op::ExportGlb(path) => {
-                session.apply(Command::ExportGlb(self.resolve(&path)?));
+                session.apply(Command::ExportGlb(self.resolve_output(&path)?));
                 self.mark_ok();
             }
             Op::ExportStl { path, choice } => {
                 session.apply(Command::ExportStl {
-                    path: self.resolve(&path)?,
+                    path: self.resolve_output(&path)?,
                     choice,
                 });
                 self.mark_ok();
@@ -777,7 +783,7 @@ impl Automation {
                 self.queue(key_events(key, modifiers));
             }
             Op::Screenshot(path) => {
-                let resolved = self.resolve(&path)?;
+                let resolved = self.resolve_output(&path)?;
                 session.check_output_path(&resolved)?;
                 let slot = Arc::new(Mutex::new(None));
                 let writer = Arc::clone(&slot);
@@ -794,7 +800,7 @@ impl Automation {
                 }
             }
             Op::DumpState(path) => {
-                let resolved = self.resolve(&path)?;
+                let resolved = self.resolve_output(&path)?;
                 write_state(&resolved, session)?;
                 self.mark_ok();
             }
@@ -892,6 +898,43 @@ impl Automation {
             PathBase::Out => &run.out_dir,
         };
         Ok(base.join(&path.path))
+    }
+
+    /// 出力（状態・画像・レビュー・書き出し）の保存先。手順のファイル自身と、終了報告の書き先
+    /// （`--out/report.json`。終了のときに報告が置き換える）は、手順の出力先にできない。
+    fn resolve_output(&self, path: &PathStep) -> Result<PathBuf, String> {
+        let resolved = self.resolve(path)?;
+        if self.is_script_file(&resolved) || self.is_report_file(&resolved) {
+            return Err(format!(
+                "手順のファイルと終了報告（report.json）へは書けません: {}",
+                path.path
+            ));
+        }
+        Ok(resolved)
+    }
+
+    fn is_script_file(&self, path: &Path) -> bool {
+        self.script_path
+            .as_ref()
+            .is_some_and(|script| crate::exporter::same_file(script, path))
+    }
+
+    fn is_report_file(&self, path: &Path) -> bool {
+        self.out_dir
+            .as_ref()
+            .is_some_and(|out| crate::exporter::same_file(&out.join(REPORT_NAME), path))
+    }
+
+    /// 終了報告を書いてよいか。報告も出力の1つなので、手順の出力と同じ確かめを通す（開いた・
+    /// 読み込み中のファイル、保存したレビュー、手順のファイル自身を置き換えない）。
+    fn check_report_path(&self, session: &Session, report: &Path) -> Result<(), String> {
+        if self.is_script_file(report) {
+            return Err(format!(
+                "終了報告の書き先が手順のファイルと同じです: {}",
+                report.display()
+            ));
+        }
+        session.check_output_path(report)
     }
 
     /// いま届いたドラッグのフレームで性能値を残すなら、その名前。
@@ -1218,8 +1261,14 @@ impl Automation {
                 self.gpu_stats.map_or(0, |stats| stats.dim_outline_pipelines),
             ),
         });
-        if let Err(err) = write_json(&out.join("report.json"), &body) {
-            eprintln!("自動操作: {err}");
+        let report = out.join(REPORT_NAME);
+        let written = self
+            .check_report_path(session, &report)
+            .and_then(|()| write_json(&report, &body));
+        if let Err(err) = written {
+            // 報告が無いと、呼んだ側は成功と見分けられない。終了コードを失敗にする。
+            eprintln!("自動操作: 終了報告を書けませんでした: {err}");
+            set_exit_code(1);
         }
     }
 }

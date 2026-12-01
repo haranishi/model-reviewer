@@ -77,7 +77,7 @@ fn edits_for(doc: &Document, roots: &[NodeId], offsets: &[Vec3]) -> Option<Vec<E
         let before = node.local;
         let mut after = before;
         after.translation += in_parent;
-        if !after.is_finite() {
+        if !after.is_finite() || !doc.keeps_finite(node.key, after) {
             return None;
         }
         if after != before {

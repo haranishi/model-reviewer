@@ -379,7 +379,8 @@ pub(super) fn commit_world_delta(
                 Committed::Refused
             };
         }
-        if !after.is_finite() {
+        // 子孫の行列と外形まで有限であること（親が有限でも、倍率の大きい子で無限大になる）。
+        if !after.is_finite() || !doc.keeps_finite(key, after) {
             session.status_text = NOT_FINITE.to_owned();
             return Committed::Refused;
         }
@@ -432,6 +433,15 @@ pub(super) fn commit_local_matrix(
         return false;
     }
     if after == before {
+        return false;
+    }
+    // 子孫の行列と外形まで有限であること（親が有限でも、倍率の大きい子で無限大になる）。
+    if session
+        .doc
+        .as_ref()
+        .is_some_and(|doc| !doc.keeps_finite(key, after))
+    {
+        session.status_text = NOT_FINITE.to_owned();
         return false;
     }
     let step = Step::new(

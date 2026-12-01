@@ -440,25 +440,64 @@ impl Document {
         key: NodeKey,
         local: Affine3A,
     ) -> Result<Range<u32>, DocError> {
-        if !local.is_finite() {
-            return Err(DocError::NonFinite);
-        }
         let id = self.id_of(key).ok_or(DocError::UnknownKey(key))?;
         let start = id.0 as usize;
         let end = self.nodes[start].subtree_end as usize;
+        let placed = self
+            .place_subtree(start, local)
+            .ok_or(DocError::NonFinite)?;
         self.nodes[start].local = local;
-        for index in start..end {
-            let parent_world = match self.nodes[index].parent {
-                Some(parent) => self.nodes[parent.0 as usize].world,
-                None => Affine3A::IDENTITY,
-            };
-            let world = parent_world * self.nodes[index].local;
-            let aabb = self.draw_bounds(self.nodes[index].draws.clone(), &world);
-            let node = &mut self.nodes[index];
+        for (node, (world, aabb)) in self.nodes[start..end].iter_mut().zip(placed) {
             node.world = world;
             node.world_aabb = aabb;
         }
         Ok(id.0..end as u32)
+    }
+
+    /// `local` を入れても、その部品と子孫の `world` と外形が全部有限のままなら真。親の行列が
+    /// 有限でも、倍率の大きい子で無限大になることがある。何も変えない。
+    pub fn keeps_finite(&self, key: NodeKey, local: Affine3A) -> bool {
+        self.id_of(key)
+            .is_some_and(|id| self.place_subtree(id.0 as usize, local).is_some())
+    }
+
+    /// `start` の部品に `local` を入れたときの、その部品と子孫の `world` と外形（部品の順）。
+    /// 1つでも有限でなければ `None`。先に全部を計算するので、断るときは文書に何も残らない。
+    fn place_subtree(&self, start: usize, local: Affine3A) -> Option<Vec<(Affine3A, Aabb)>> {
+        if !local.is_finite() {
+            return None;
+        }
+        let end = self.nodes[start].subtree_end as usize;
+        let mut placed: Vec<(Affine3A, Aabb)> = Vec::with_capacity(end - start);
+        for index in start..end {
+            let node = &self.nodes[index];
+            let parent_world = match node.parent {
+                Some(parent) if parent.0 as usize >= start && index > start => {
+                    placed[parent.0 as usize - start].0
+                }
+                Some(parent) => self.nodes[parent.0 as usize].world,
+                None => Affine3A::IDENTITY,
+            };
+            let own = if index == start { local } else { node.local };
+            let world = parent_world * own;
+            if !world.is_finite() {
+                return None;
+            }
+            let mut aabb = Aabb::empty();
+            let draws = self
+                .draws
+                .get(node.draws.start as usize..node.draws.end as usize)
+                .unwrap_or(&[]);
+            for prim in draws.iter().filter_map(|draw| self.primitive(draw.prim)) {
+                let moved = prim.local_aabb.transformed(&world);
+                if !moved.is_empty() && !(moved.min.is_finite() && moved.max.is_finite()) {
+                    return None;
+                }
+                aabb = aabb.union(moved);
+            }
+            placed.push((world, aabb));
+        }
+        Some(placed)
     }
 
     /// `set_local_keeping_bounds` のあとで、全体の境界を作り直す。

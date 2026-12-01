@@ -20,6 +20,7 @@
 | 16 | 5つのうち3つを直した。2つは直していない | `setting_one_part_only_looks_at_its_own_branch`（直す前は 73 秒、直した後は 0.01 秒）、`many_selected_ranges_cover_the_same_instances_as_one_by_one`。画像の貼り付けは、結果が同じで時間だけが変わるので試験を足していない | 直した: 表示の切り替えは、その部品の枝だけを計算し直す。画像の貼り付けは、根の寸法を表から引く。選択の輪郭は、選んだ部品のインスタンスをまとめて引く。`batch_rebuilds` は作り直しの回数を数える。直していない: まとめ役を大量にばらすときの作り直し（まとめ役ごとに1回のまま）と、注釈の付いた部品の大量の削除・復元（下の「直していないもの」） |
 | 4 | 直した | `quit_and_the_end_of_a_script_wait_for_a_running_export`（直す前は、書き出しの途中で成功の報告を書いて終わった） | 自動操作の `quit` と手順の終わりは、動いている書き出しが終わるのを待つ。待った書き出しが失敗したら、手順も失敗にする |
 | 9 | 直した（断る） | `moves_that_cannot_hold_the_place_are_refused`（断る種類を新しく足したので、直す前の版では組み立てられない） | 付け替えと「ばらす」で、移した後の `local` から倍精度で `world` を作り直し、元から相対 1e-5 を超えてずれる移動を断る |
+| 10 | 直した（断る） | `a_change_that_breaks_a_descendant_is_refused_whole`、`scaling_a_parent_is_refused_when_a_child_would_overflow`（直す前の `set_local` は、入れる行列だけを見ていた。直す前の失敗は走らせていない） | 位置・回転・大きさの確定とそろえるで、子孫の `world` と外形まで先に計算し、1つでも有限でなければ何も変えずに断る。文書の `set_local` も同じ計算を先に済ませる |
 
 ## 直していないもの
 

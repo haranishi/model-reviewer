@@ -18,6 +18,8 @@
 | 14 | 直した（部品をまたぐ照合はしない） | `inspection_follows_the_written_coordinates`（直す途中の版は、つぶした箱を閉じた形と答えた）、`faces_laid_on_each_other_and_crowded_edges_are_not_closed`、`closed_is_judged_on_what_was_written_and_says_it_is_per_part` | STL の検査を、書く座標（丸めた後）で、書く面だけを使って部品ごとに行う。辺は「向きの違う2枚の面にちょうど1回ずつ」のときだけ合っているとし、重なった面と、厚みの無い形（表と裏を貼り合わせた板）も閉じていない扱いにする。結果の文を「部品ごとに調べて、どれも閉じた形です」に変えた |
 | 15 | 直した | `many_copies_of_one_triangle_stay_within_the_budget`、`inspection_stops_when_told_to`、`the_shape_check_shows_progress_and_can_be_cancelled` | 控えは上限を超えて確保しない（同じ鍵は2件まで。入りきらない組は分け直す）。形状が入りきるときは走査が1回で済む。検査の途中でも 65,536 枚ごとに「やめる」を聞き、進み具合を「STL の形を調べています N%」と出す |
 | 16 | 5つのうち3つを直した。2つは直していない | `setting_one_part_only_looks_at_its_own_branch`（直す前は 73 秒、直した後は 0.01 秒）、`many_selected_ranges_cover_the_same_instances_as_one_by_one`。画像の貼り付けは、結果が同じで時間だけが変わるので試験を足していない | 直した: 表示の切り替えは、その部品の枝だけを計算し直す。画像の貼り付けは、根の寸法を表から引く。選択の輪郭は、選んだ部品のインスタンスをまとめて引く。`batch_rebuilds` は作り直しの回数を数える。直していない: まとめ役を大量にばらすときの作り直し（まとめ役ごとに1回のまま）と、注釈の付いた部品の大量の削除・復元（下の「直していないもの」） |
+| 4 | 直した | `quit_and_the_end_of_a_script_wait_for_a_running_export`（直す前は、書き出しの途中で成功の報告を書いて終わった） | 自動操作の `quit` と手順の終わりは、動いている書き出しが終わるのを待つ。待った書き出しが失敗したら、手順も失敗にする |
+| 9 | 直した（断る） | `moves_that_cannot_hold_the_place_are_refused`（断る種類を新しく足したので、直す前の版では組み立てられない） | 付け替えと「ばらす」で、移した後の `local` から倍精度で `world` を作り直し、元から相対 1e-5 を超えてずれる移動を断る |
 
 ## 直していないもの
 

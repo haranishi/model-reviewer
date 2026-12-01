@@ -29,6 +29,8 @@ pub enum Refusal {
     NotSeparable { name: Arc<str> },
     /// 新しい親の `world` が逆にできない（大きさ 0）。
     ZeroScaleParent { name: Arc<str> },
+    /// 移した後の `local` を単精度に丸めると、今の場所に戻らない（親が遠すぎる・小さすぎる）。
+    TooFar { name: Arc<str> },
     /// スキンを持つ・骨である・アニメーションの対象である。
     FixedParent { name: Arc<str> },
     /// 移すと、祖先（骨・アニメーションの対象）から継ぐ動きが変わる。
@@ -54,6 +56,9 @@ impl Refusal {
             Self::ZeroScaleParent { name } => {
                 format!("大きさが 0 の部品「{name}」の下へは移せません")
             }
+            Self::TooFar { name } => format!(
+                "「{name}」は移せません。行き先の親との離れ方か大きさの違いが大きすぎて、移した後の位置を正確に持てず、書き出すとずれます"
+            ),
             Self::FixedParent { name } => {
                 format!("「{name}」は骨やアニメーションで動く部品なので、親を替えられません")
             }
@@ -212,6 +217,11 @@ pub fn into_parent(
                     name: Arc::clone(&node.name),
                 });
             }
+            if !keeps_place(&target_world, &after, &node.world) {
+                return Err(Refusal::TooFar {
+                    name: Arc::clone(&node.name),
+                });
+            }
             after
         };
         moved.push(Moved {
@@ -253,6 +263,10 @@ pub fn out_of_group(doc: &Document, group: NodeId) -> Result<Vec<Moved>, Refusal
         });
     }
     let unchanged = node.local == Affine3A::IDENTITY;
+    let outer_world = node
+        .parent
+        .and_then(|id| doc.node(id))
+        .map_or(Affine3A::IDENTITY, |parent| parent.world);
     let mut moved = Vec::with_capacity(children.len());
     for child_id in children {
         let Some(child) = doc.node(child_id) else {
@@ -269,6 +283,11 @@ pub fn out_of_group(doc: &Document, group: NodeId) -> Result<Vec<Moved>, Refusal
             let after = to_single(&(to_double(&node.local) * to_double(&child.local)));
             if !after.is_finite() || gizmo::decompose(&after).is_none() {
                 return Err(Refusal::NotSeparable {
+                    name: Arc::clone(&child.name),
+                });
+            }
+            if !keeps_place(&outer_world, &after, &child.world) {
+                return Err(Refusal::TooFar {
                     name: Arc::clone(&child.name),
                 });
             }
@@ -330,6 +349,33 @@ fn to_double(m: &Affine3A) -> DAffine3 {
 
 fn to_single(m: &DAffine3) -> Affine3A {
     Affine3A::from_mat3_translation(m.matrix3.as_mat3(), m.translation.as_vec3())
+}
+
+/// 単精度に丸めた `local` を親の `world` に掛け直すと、今の `world` に戻るか（要件4.8 の
+/// 相対 1e-5）。書き出した GLB を開き直すと、位置はこの掛け直しで決まる。丸めた値だけを見ると、
+/// 遠い親の下へ移した部品が、開き直したときにずれる。物差しは、位置の大きさと部品の軸の長さの
+/// 大きい方（原点の近くの部品を、位置の桁だけで甘く見ない）。
+fn keeps_place(parent_world: &Affine3A, local: &Affine3A, world: &Affine3A) -> bool {
+    const TOLERANCE: f64 = 1.0e-5;
+    let rebuilt = to_double(parent_world) * to_double(local);
+    let want = to_double(world);
+    let axes = [
+        want.matrix3.x_axis,
+        want.matrix3.y_axis,
+        want.matrix3.z_axis,
+    ];
+    let size = axes.iter().map(|axis| axis.length()).fold(0.0, f64::max);
+    let place = TOLERANCE * want.translation.length().max(size);
+    let rebuilt_axes = [
+        rebuilt.matrix3.x_axis,
+        rebuilt.matrix3.y_axis,
+        rebuilt.matrix3.z_axis,
+    ];
+    (rebuilt.translation - want.translation).length() <= place
+        && axes
+            .iter()
+            .zip(rebuilt_axes)
+            .all(|(axis, got)| (got - *axis).length() <= TOLERANCE * size)
 }
 
 /// 逆行列。行列式が 0（大きさ 0）か有限でなければ `None`。
@@ -601,6 +647,65 @@ mod tests {
         ] {
             assert!(refusal.message_ja().contains("「台」"), "{refusal:?}");
         }
+    }
+
+    #[test]
+    fn moves_that_cannot_hold_the_place_are_refused() {
+        // 1億 m 離れた親。その下の座標は 8 m 刻みでしか持てない。
+        let far = Affine3A::from_translation(Vec3::new(1.0e8, 0.0, 0.0));
+        let near = Affine3A::from_translation(Vec3::new(1.0, 0.0, 0.0));
+        let doc = doc_of(
+            &[
+                ("遠い親", None, far),
+                ("手前", None, near),
+                ("原点", None, Affine3A::IDENTITY),
+            ],
+            &[1, 2],
+            SourceFacts::default(),
+        );
+        // X = 1 の部品を移すと、新しい `local` は −100,000,000 に丸まり、開き直すと 1 m ずれる。
+        assert_eq!(
+            into_parent(&doc, &[NodeId(1)], Some(NodeId(0))),
+            Err(Refusal::TooFar {
+                name: Arc::from("手前")
+            })
+        );
+        // 原点の部品は、丸めても同じ場所に戻るので移せる。
+        let moved = into_parent(&doc, &[NodeId(2)], Some(NodeId(0))).unwrap();
+        assert_eq!(moved[0].after.translation.x, -1.0e8);
+        // 1つでも当たれば、全部をやめる。
+        assert!(into_parent(&doc, &[NodeId(1), NodeId(2)], Some(NodeId(0))).is_err());
+        let text = Refusal::TooFar {
+            name: Arc::from("手前"),
+        }
+        .message_ja();
+        assert!(text.contains("「手前」") && text.contains("ずれ"), "{text}");
+
+        // ばらす: 遠いまとめ役の中の部品を外へ出すときも同じ。
+        let group = Affine3A::from_translation(Vec3::new(-1.0e8, 0.0, 0.0));
+        let child = Affine3A::from_translation(Vec3::new(1.0e8, 0.25, 0.0));
+        let doc = doc_of(
+            &[
+                ("親", None, far),
+                ("まとめ", Some(0), group),
+                ("中", Some(1), child),
+            ],
+            &[2],
+            SourceFacts::default(),
+        );
+        // 今のワールドは (1e8 + (−1e8 + 1e8), 0.25, 0) で、まとめ役を外した `local` は (0, 0.25, 0)。
+        assert!(out_of_group(&doc, NodeId(1)).is_ok());
+        let child = Affine3A::from_translation(Vec3::new(1.0e8 + 8.0, 0.25, 0.0));
+        let group = Affine3A::from_scale(Vec3::splat(1.000_000_1));
+        let doc = doc_of(
+            &[("まとめ", None, group), ("中", Some(0), child)],
+            &[1],
+            SourceFacts::default(),
+        );
+        assert!(
+            out_of_group(&doc, NodeId(0)).is_ok(),
+            "相対 1e-5 より小さいずれは通す"
+        );
     }
 
     #[test]

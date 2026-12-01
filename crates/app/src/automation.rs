@@ -1149,6 +1149,11 @@ impl Automation {
             "steps": steps,
             "samples": self.run.as_ref().map(|run| run.samples.clone()).unwrap_or_default(),
             "metrics": metrics::report_value(&session.metrics),
+            "lazy": metrics::lazy_value(
+                &session.metrics,
+                self.gpu_stats.map_or(0, |stats| stats.picked_flag_writes),
+                self.gpu_stats.map_or(0, |stats| stats.dim_outline_pipelines),
+            ),
         });
         if let Err(err) = write_json(&out.join("report.json"), &body) {
             eprintln!("自動操作: {err}");

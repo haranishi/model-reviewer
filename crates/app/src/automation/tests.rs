@@ -1159,6 +1159,146 @@ fn new_document_is_dumped_as_new() {
     assert!(!dims.is_null(), "{cube}");
 }
 
+fn state_value(session: &Session) -> serde_json::Value {
+    super::state::state_value(session)
+}
+
+fn sample_session() -> Session {
+    use model_reviewer_core::review::ReviewState;
+    let mut session = Session::default();
+    let model = model_reviewer_gltf::load_glb(&model_reviewer_testdata::sample_glb()).unwrap();
+    session.review = Some(ReviewState::new(&model));
+    session.set_model(std::sync::Arc::new(model));
+    session
+}
+
+#[test]
+fn dump_state_has_part_geometry() {
+    use crate::command::{Command, ShapeKind};
+    let mut session = Session::default();
+    session.apply(Command::NewDocument);
+    session.apply(Command::AddShape(ShapeKind::Cube));
+    session.apply(Command::AddShape(ShapeKind::Plane));
+    let state = state_value(&session);
+    let nodes = state["nodes"].as_array().unwrap();
+    let (cube, plane) = (&nodes[0], &nodes[1]);
+    // 立方体は閉じていて、体積は外形の3辺の積。
+    assert_eq!(cube["triangles"], 12);
+    assert_eq!(cube["closed"], true);
+    let extent: Vec<f64> = cube["extent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_f64().unwrap())
+        .collect();
+    let expected = extent[0] * extent[1] * extent[2];
+    let volume = cube["volume"].as_f64().unwrap();
+    assert!(expected > 0.0 && (volume - expected).abs() <= 1.0e-5 * expected);
+    assert_eq!(cube["features"], json!([]));
+    assert!(cube["parent"].is_null());
+    // 平面は閉じていない。体積は出さない。
+    assert_eq!(plane["triangles"], 2);
+    assert_eq!(plane["closed"], false);
+    assert!(plane["volume"].is_null());
+    assert!(plane["extent"].is_array());
+
+    // 大きさを 2 倍にすると、体積は 8 倍（置き方の倍率を掛ける）。
+    session.apply(Command::Select(Some(model_reviewer_core::scene::NodeId(0))));
+    let node = session.doc.as_ref().unwrap().nodes()[0].local;
+    let mut trs = model_reviewer_core::gizmo::decompose(&node).unwrap();
+    trs.scale *= 2.0;
+    session.apply(Command::CommitLocal(trs));
+    let doubled = state_value(&session)["nodes"][0]["volume"]
+        .as_f64()
+        .unwrap();
+    assert!((doubled - 8.0 * volume).abs() <= 1.0e-4 * doubled);
+
+    // 形状を持たない部品（見本の親）は、数が 0 で、外形と体積は無い。
+    let sample = state_value(&sample_session());
+    let root = &sample["nodes"][0];
+    assert_eq!(root["triangles"], 0);
+    assert_eq!(root["closed"], false);
+    assert!(root["extent"].is_null() && root["volume"].is_null());
+    let total: u64 = sample["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["triangles"].as_u64().unwrap())
+        .sum();
+    assert_eq!(json!(total), sample["triangles"]);
+}
+
+#[test]
+fn shared_draw_lists_are_inspected_once() {
+    use model_reviewer_core::scene::{NodeId, SceneRead};
+    use std::collections::HashSet;
+    let session = sample_session();
+    let doc = session.doc.as_ref().unwrap();
+    let lists: Vec<Vec<u32>> = (0..doc.node_count() as u32)
+        .map(|id| {
+            doc.draws(NodeId(id))
+                .iter()
+                .map(|draw| draw.prim.0)
+                .collect()
+        })
+        .filter(|list: &Vec<u32>| !list.is_empty())
+        .collect();
+    let distinct = lists.iter().collect::<HashSet<_>>().len() as u64;
+    // 見本の車輪は同じ形状を使い回している。
+    assert!(distinct < lists.len() as u64, "{distinct} {}", lists.len());
+    assert_eq!(session.metrics.state_inspections.get(), 0);
+    let first = state_value(&session);
+    assert_eq!(session.metrics.state_inspections.get(), distinct);
+    // 控えは持ち越さない。もう一度書くと、同じ回数だけ調べる。値は同じ。
+    let second = state_value(&session);
+    assert_eq!(session.metrics.state_inspections.get(), 2 * distinct);
+    assert_eq!(first["nodes"], second["nodes"]);
+    let lazy = crate::metrics::lazy_value(&session.metrics, 0, 0);
+    assert_eq!(lazy["shell_inspections"], json!(2 * distinct));
+}
+
+#[test]
+fn lazy_counters_stay_zero_without_use() {
+    use crate::command::Command;
+    use model_reviewer_core::scene::NodeId;
+    let mut session = sample_session();
+    // 開く・回す・1個を選ぶ・動かす・取り消す、では何も作らない。
+    session.apply(Command::Orbit(glam::Vec2::new(12.0, -4.0)));
+    session.apply(Command::FitAll);
+    session.apply(Command::Select(Some(NodeId(9))));
+    let local = session.doc.as_ref().unwrap().nodes()[9].local;
+    let mut trs = model_reviewer_core::gizmo::decompose(&local).unwrap();
+    trs.translation.x += 0.25;
+    session.apply(Command::CommitLocal(trs));
+    session.apply(Command::Undo);
+    session.apply(Command::DuplicateSelected);
+    session.apply(Command::Undo);
+    let zero = json!({
+        "picked_flag_writes": 0,
+        "dim_outline_pipelines": 0,
+        "batch_rebuilds": 0,
+        "shell_inspections": 0,
+        "stl_exports": 0,
+    });
+    assert_eq!(crate::metrics::lazy_value(&session.metrics, 0, 0), zero);
+
+    // 2個を選んで複製すると、まとめた構造変更が1回。
+    session.apply(Command::SelectRows {
+        ids: vec![NodeId(3), NodeId(4)],
+        primary: NodeId(4),
+    });
+    session.apply(Command::DuplicateSelected);
+    let lazy = crate::metrics::lazy_value(&session.metrics, 3, 1);
+    assert_eq!(lazy["batch_rebuilds"], 1);
+    assert_eq!(lazy["picked_flag_writes"], 3);
+    assert_eq!(lazy["dim_outline_pipelines"], 1);
+    assert_eq!(lazy["shell_inspections"], 0);
+    // 状態を書くと、検査が動く。
+    let _ = state_value(&session);
+    let lazy = crate::metrics::lazy_value(&session.metrics, 0, 0);
+    assert!(lazy["shell_inspections"].as_u64().unwrap() > 0);
+}
+
 #[test]
 fn export_stl_parses_options() {
     use crate::command::StlChoice;

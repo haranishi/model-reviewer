@@ -634,8 +634,15 @@ pub(super) fn execute(session: &mut Session, step: Step) -> Option<Applied> {
     let (Some(doc), Some(review)) = (session.doc.as_mut(), session.review.as_mut()) else {
         return None;
     };
+    let batch = step.edits.iter().any(|edit| {
+        matches!(
+            edit,
+            Edit::RemoveMany { .. } | Edit::InsertMany { .. } | Edit::MoveNodes { .. }
+        )
+    });
     match session.history.execute(step, doc, review) {
         Ok((applied, pushed)) => {
+            session.metrics.batch_rebuilds += u64::from(batch);
             after_applied(session, &applied, Origin::Fresh, before);
             note_pushed(session, pushed);
             Some(applied)

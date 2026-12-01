@@ -41,7 +41,8 @@
   - 追加する試験: 単体は `app/tests/export_stl.rs`（新規）に、書いた後も作業の対象・`ModelRef`・未書き出しの印が同じこと、開いたファイルと保護しているファイルを断ること、三角形が無いと断ること、やめると何も残らないこと、選んだ部品だけ、非表示の数。`app/tests/export.rs` は今のまま通す（小窓を開く `Command` に替わる試験だけ、比べる項目を減らさずに直す）。自動操作は `stlout-1`〜`stlout-3`（新規）と `export_stl_parses_options`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test export_stl --test export`、実機で `stlout-1`→`stlout-2`・`stlout-3` と既存の `stl-1`〜`stl-3`・`new-1`
   - _Boundary: `app/src/{exporter,command,app,metrics}.rs`、`app/src/session/{export_stl,export,mod}.rs`、`app/src/ui/{export_panel,dialogs,status,toolbar,ids,help}.rs`、`app/src/keymap/actions.rs`、`app/src/automation*`、`app/e2e/`、`app/tests/`、`docs/stl.md`_ ／ _Depends: X1、S3_ ／ _Requirements: 1.7, 2.1, 2.3, 2.4, 5.1, 5.2, 5.3, 5.5, 5.7, 5.9, 5.10_
-- [ ] 4.3 X3 状態の部品ごとの値と、作った回数（[design-a-data.md](design-a-data.md) の「状態の書き出し」、[design-a-lightness.md](design-a-lightness.md) の `lazy`）
+- [x] 4.3 X3 状態の部品ごとの値と、作った回数（[design-a-data.md](design-a-data.md) の「状態の書き出し」、[design-a-lightness.md](design-a-lightness.md) の `lazy`）
+  - 済み（2026-12-01）: 全 985 件（`automation` 3）。実機で `smoke`（5項目とも 0）・`flow-1`（検査 5、ほか 0）・`flow-2`・`stlout-1`・`multi-1`・`group-1`・`heavy-inspect`・`heavy-edit` が成功。部品10万個（`stress-nested.glb`）の状態の書き出しは1回 172〜188 ミリ秒・検査 1 回（X3 の前の値は測っていない）。`flow-1` の期待を設計で直した（書き出しを1つ含むため）。`gpu_view.rs` は触らず、既にある数を `report.json` へ出した
   - 状態の `nodes[i]` に三角形の数・外形・体積・閉じた形か・加工の一覧（空）。`report.json` の `lazy`（5項目）
   - 追加する試験: 単体は `app/src/automation/tests.rs` に `dump_state_has_part_geometry`（立方体の体積、平面は閉じていない）、`shared_draw_lists_are_inspected_once`、`lazy_counters_stay_zero_without_use`。自動操作は `smoke`・`flow-1` の `report.json` で5項目が 0
   - 確かめる: 共通4つ、`cargo test -p model-reviewer automation`、実機で `smoke`・`flow-1`→`flow-2`・`heavy-inspect`（状態を書く手順の時間が桁で変わらない）

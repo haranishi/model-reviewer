@@ -1,5 +1,6 @@
 //! 性能値。測っていないものは `None` のままにする（0で埋めない）。
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,11 @@ pub struct Metrics {
     /// STL の書き出しを始めた回数と、閉じた形の検査を行った回数（使わなければ 0 のまま）。
     pub stl_exports: u64,
     pub shell_inspections: u64,
+    /// 状態の書き出し（`dump_state`）が行った閉じた形の検査の回数。状態を作る関数は `Session` を
+    /// 書き換えないので、ここだけ `Cell` にする。
+    pub state_inspections: Cell<u64>,
+    /// まとめた構造変更（複数の削除・複製・親の付け替え）を適用した回数。
+    pub batch_rebuilds: u64,
     /// 直近の吸着の探索（クリックとポインタの移動。当たり判定を含む）。
     pub snap_last: Option<Duration>,
     /// この作業の間の吸着の探索の最大。
@@ -210,6 +216,22 @@ pub fn report_lines(metrics: &Metrics, counts: Option<Counts>) -> Vec<ReportLine
         });
     }
     lines
+}
+
+/// `report.json` の `lazy`。使っていない機能が何も作っていないことを、回数で示す（要件1.5）。
+/// 描画の2項目は GPU の側の数で、GPU が無ければ 0。
+pub fn lazy_value(
+    metrics: &Metrics,
+    picked_flag_writes: u64,
+    dim_outline_pipelines: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "picked_flag_writes": picked_flag_writes,
+        "dim_outline_pipelines": dim_outline_pipelines,
+        "batch_rebuilds": metrics.batch_rebuilds,
+        "shell_inspections": metrics.shell_inspections + metrics.state_inspections.get(),
+        "stl_exports": metrics.stl_exports,
+    })
 }
 
 /// 自動操作の `report.json` に出す性能値。測っていないものは `value` が null。

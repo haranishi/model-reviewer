@@ -1,9 +1,12 @@
 //! 状態の比較と、JSON・画像の書き出し。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use model_reviewer_core::scene::{NodeId, Primitive, SceneRead};
+use model_reviewer_core::solid::{self, ShellReport};
 use serde_json::{Value, json};
 
 use crate::keymap::Action;
@@ -48,13 +51,37 @@ pub(in crate::automation) fn state_value(session: &Session) -> Value {
             .collect::<Vec<_>>()
     });
     let nodes = session.doc.as_ref().map(|doc| {
+        // 閉じた形の検査は、同じ描画の並びを持つ部品を1回だけ行う。控えはこの書き出しの間だけ持つ。
+        let mut shells: HashMap<Vec<u32>, ShellReport> = HashMap::new();
         doc.nodes()
             .iter()
-            .map(|node| {
+            .enumerate()
+            .map(|(index, node)| {
+                let draws = doc.draws(NodeId(index as u32));
+                let key: Vec<u32> = draws.iter().map(|draw| draw.prim.0).collect();
+                let shell = (!key.is_empty()).then(|| {
+                    *shells.entry(key).or_insert_with(|| {
+                        let prims: Vec<&Primitive> = draws
+                            .iter()
+                            .filter_map(|draw| doc.primitive(draw.prim))
+                            .collect();
+                        let inspected = session.metrics.state_inspections.get();
+                        session.metrics.state_inspections.set(inspected + 1);
+                        solid::inspect(&prims, solid::DEFAULT_BUDGET)
+                    })
+                });
+                // 体積は部品の中の座標の値に、置き方の倍率（行列式の絶対値）を掛ける。
+                let scale = f64::from(node.world.matrix3.determinant().abs());
+                let size = node.world_aabb.max - node.world_aabb.min;
                 json!({
                     "name": node.name.as_ref(),
                     "local": affine_json(&node.local),
                     "parent": node.parent.map(|parent| parent.0),
+                    "triangles": shell.map_or(0, |shell| shell.triangles),
+                    "extent": (shell.is_some() && !node.world_aabb.is_empty()).then(|| vec3_json(size)),
+                    "volume": shell.and_then(|shell| shell.volume).map(|volume| volume * scale),
+                    "closed": shell.is_some_and(|shell| shell.is_closed()),
+                    "features": [],
                 })
             })
             .collect::<Vec<_>>()

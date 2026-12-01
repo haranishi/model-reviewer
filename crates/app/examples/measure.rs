@@ -12,6 +12,7 @@
 //! measure collect --result <結果.json> --pick <名前>=<sampleの名前>:<項目> ... <report.json> ...
 //! measure compare <基準.json> <比べる版.json> [--max <名前>=<上限>] ...
 //! measure tally   <cargo test の記録> ...
+//! measure suite   --bin <実行ファイル> --work <新しい作業フォルダ> <手順.json> ...
 //! ```
 //!
 //! `launch` はアプリを `--script` で起動する（画面は透明のまま）。起動した時刻から、手順が
@@ -416,6 +417,58 @@ fn script(args: &Args) -> Result<(), String> {
     collect_reports(args, &reports)
 }
 
+/// 自動操作の手順を順に流し、通ったかを出す（`docs/verify.md` の表の確認）。続きものの手順
+/// （`flow-1`・`flow-2` など、名前の末尾の番号だけが違うもの）は、同じ `--out` を使う。
+/// キーの割り当てを保存する手順（`keys-*`・`guide-09-*`）には、その `--out` の中の
+/// `keymap.json` を `--keymap` で渡す。`--work` は新しいフォルダにする。
+fn suite(args: &Args) -> Result<bool, String> {
+    let bin = fs::canonicalize(args.one("bin")?).map_err(|err| format!("--bin: {err}"))?;
+    let work = PathBuf::from(args.one("work")?);
+    let mut failed = Vec::new();
+    for script in &args.rest {
+        let stem = Path::new(script)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| format!("手順の名前を読めません: {script}"))?;
+        let family = match stem.rsplit_once('-') {
+            Some((head, tail)) if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) => {
+                head
+            }
+            _ => stem,
+        };
+        let out = work.join(family);
+        fs::create_dir_all(&out).map_err(|err| err.to_string())?;
+        let mut command = Command::new(&bin);
+        command.arg("--script").arg(script).arg("--out").arg(&out);
+        if stem.starts_with("keys-") || stem.starts_with("guide-09") {
+            command.arg("--keymap").arg(out.join("keymap.json"));
+        }
+        let started = Instant::now();
+        let status = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|err| format!("起動できません: {err}"))?;
+        let seconds = started.elapsed().as_secs_f64();
+        if status.success() {
+            println!("{stem}: 成功（{seconds:.1} 秒）");
+        } else {
+            println!(
+                "{stem}: 失敗（{status}）。{}",
+                out.join("report.json").display()
+            );
+            failed.push(stem.to_owned());
+        }
+    }
+    println!(
+        "手順 {} 本のうち、失敗 {} 本 {failed:?}",
+        args.rest.len(),
+        failed.len()
+    );
+    Ok(failed.is_empty())
+}
+
 /// 測る項目の一覧（`crates/app/examples/measure-plan.json`）を上から順に流す。`launch` と `script` を
 /// 同じ `--bin`・`--work`・`--result` で呼ぶのと同じ。素材のファイルが無い項目は飛ばして、
 /// 「未測定」と出す（公開していないモデルなど）。
@@ -644,6 +697,7 @@ fn main() -> ExitCode {
         "collect" => collect(&parsed).map(|()| true),
         "compare" => compare(&parsed),
         "tally" => tally(&parsed),
+        "suite" => suite(&parsed),
         _ => Err(USAGE.to_owned()),
     };
     match outcome {

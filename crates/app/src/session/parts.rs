@@ -27,6 +27,8 @@ pub struct SelectionRanges {
     pub others: Arc<[Range<u32>]>,
     /// 基準の部品の部分木の範囲。
     pub primary: Option<Range<u32>>,
+    /// 選んだ部品のうち、祖先が選ばれていないもの（番号の昇順）。操作はこれに当てる。
+    pub roots: Arc<[NodeId]>,
 }
 
 /// 選択を替える唯一の口。変わらなければ何もしない。
@@ -84,6 +86,7 @@ pub(super) fn refresh_ranges(session: &mut Session) {
         selected,
         others,
         primary,
+        roots: session.picked.roots(doc).into(),
     };
 }
 
@@ -216,9 +219,37 @@ pub fn set_visible(session: &mut Session, node: NodeId, visible: bool) {
     super::edit::execute(session, step);
 }
 
+/// 選択を非表示にする。根が2つ以上なら、根ごとの非表示を履歴の1回分にまとめる。
 pub fn hide_selected(session: &mut Session) {
-    if let Some(id) = session.selection {
-        set_visible(session, id, false);
+    let roots = session.selection_roots();
+    if let [only] = &*roots {
+        set_visible(session, *only, false);
+        return;
+    }
+    let (Some(doc), Some(review)) = (session.doc.as_ref(), session.review.as_ref()) else {
+        return;
+    };
+    let edits: Vec<Edit> = roots
+        .iter()
+        .filter(|id| review.visibility.own(**id))
+        .filter_map(|id| doc.key(*id))
+        .map(|key| Edit::SetVisible {
+            key,
+            before: true,
+            after: false,
+        })
+        .collect();
+    if edits.is_empty() {
+        return;
+    }
+    let count = edits.len();
+    let primary = session.selection.and_then(|id| doc.key(id));
+    let step = Step::new("非表示", edits, primary).with_selection(session.picked.keys(doc));
+    if super::edit::execute(session, step).is_some() {
+        session.status_text = format!(
+            "部品 {} 個を非表示にしました",
+            crate::ui::status::grouped(count as u64)
+        );
     }
 }
 

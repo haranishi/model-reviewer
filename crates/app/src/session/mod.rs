@@ -452,17 +452,36 @@ impl Session {
     }
 
     /// 選んだ部品のうち、祖先が選ばれていないもの（番号の昇順）。操作はこの「根」に当てる。
-    pub fn selection_roots(&self) -> Vec<NodeId> {
+    pub fn selection_roots(&self) -> Arc<[NodeId]> {
+        if let Some(ranges) = self.frame_selection() {
+            // 選択か部品の表が変わったときに作った控え（毎フレーム作らない）。
+            return Arc::clone(&ranges.roots);
+        }
         let Some(doc) = self.doc.as_ref() else {
-            return Vec::new();
+            return Arc::default();
         };
         if self.picked.primary() == self.selection {
-            self.picked.roots(doc)
+            self.picked.roots(doc).into()
         } else {
             let mut single = SelectionSet::default();
             single.set_single(self.selection);
-            single.roots(doc)
+            single.roots(doc).into()
         }
+    }
+
+    /// 変形の途中で、その部品が一緒に動いているか（計測の点と注釈の印を動かすのに使う）。
+    pub fn transform_moves(&self, id: NodeId) -> bool {
+        let (Some(transform), Some(doc)) = (self.transform.as_ref(), self.doc.as_ref()) else {
+            return false;
+        };
+        if transform.nodes.contains(&id.0) {
+            return true;
+        }
+        transform.roots.len() > 1
+            && transform.roots.iter().any(|key| {
+                doc.id_of(*key)
+                    .is_some_and(|root| doc.subtree(root).contains(&id.0))
+            })
     }
 
     /// 選択の版。選択を替えるたびに進む。
@@ -476,9 +495,9 @@ impl Session {
             return model_reviewer_core::math::Aabb::empty();
         };
         self.selection_roots()
-            .into_iter()
+            .iter()
             .fold(model_reviewer_core::math::Aabb::empty(), |bounds, root| {
-                bounds.union(doc.subtree_bounds(root))
+                bounds.union(doc.subtree_bounds(*root))
             })
     }
 

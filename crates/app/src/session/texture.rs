@@ -126,12 +126,14 @@ fn selection(session: &Session) -> Option<Selection> {
     let id = session.selection?;
     let key = doc.key(id)?;
     let revision = session.history.doc_rev();
+    // 控えは選択を替えるたびに消える（`parts::set_selection`）。集計は根の全部を数える。
     if let Some(cached) = session.texture_cache.get()
         && cached.key == key
         && cached.revision == revision
     {
         return Some(cached);
     }
+    let roots = session.selection_roots();
     let mut images = HashSet::new();
     let mut has_uv = false;
     let mut has_box = false;
@@ -139,7 +141,7 @@ fn selection(session: &Session) -> Option<Selection> {
     let mut mixed_size = false;
     let mut has_faces = false;
     let mut forbidden = false;
-    for node in doc.subtree(id).map(NodeId) {
+    for node in roots.iter().flat_map(|root| doc.subtree(*root)).map(NodeId) {
         let draws = doc.draws(node);
         if draws.is_empty() {
             continue;
@@ -257,8 +259,17 @@ struct PreparedImage {
     shrunk: bool,
 }
 
+/// 画像を貼る宛先。`key` は基準の部品、`roots` は貼る根の全部（選択が1個なら `key` だけ）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PasteTarget {
+    pub key: NodeKey,
+    pub roots: Vec<NodeKey>,
+}
+
 pub(super) struct PasteJob {
     key: NodeKey,
+    /// 貼る根の全部。
+    roots: Vec<NodeKey>,
     generation: u64,
     revision: u64,
     pub(super) stale: bool,
@@ -330,24 +341,39 @@ fn read_image(
     })
 }
 
-pub(super) fn paste_target(session: &Session) -> Result<NodeKey, &'static str> {
+pub(super) fn paste_target(session: &Session) -> Result<PasteTarget, &'static str> {
     if let Some(reason) = paste_block(session) {
         return Err(reason);
     }
-    selection(session).map(|s| s.key).ok_or(SELECT_PART)
+    let key = selection(session).map(|s| s.key).ok_or(SELECT_PART)?;
+    let doc = session.doc.as_ref().ok_or(SELECT_PART)?;
+    let roots: Vec<NodeKey> = session
+        .selection_roots()
+        .iter()
+        .filter_map(|root| doc.key(*root))
+        .collect();
+    if roots.is_empty() {
+        return Err(SELECT_PART);
+    }
+    Ok(PasteTarget { key, roots })
 }
 
 pub fn paste(session: &mut Session, path: PathBuf) {
     match paste_target(session) {
-        Ok(key) => {
+        Ok(target) => {
             let deadline = session.paste_hooks.deadline();
-            paste_at(session, key, path, deadline);
+            paste_at(session, target, path, deadline);
         }
         Err(reason) => reject(session, reason.into()),
     }
 }
 
-pub(super) fn paste_at(session: &mut Session, key: NodeKey, path: PathBuf, deadline: Instant) {
+pub(super) fn paste_at(
+    session: &mut Session,
+    target: PasteTarget,
+    path: PathBuf,
+    deadline: Instant,
+) {
     session.paste_error = None;
     let doc = session.doc.as_ref().unwrap();
     let resident = doc
@@ -388,7 +414,8 @@ pub(super) fn paste_at(session: &mut Session, key: NodeKey, path: PathBuf, deadl
     }
     // 受け付けてから確定か中止までは、書き出しとレビュー保存を断る（`PENDING_*`）。
     session.paste_job = Some(PasteJob {
-        key,
+        key: target.key,
+        roots: target.roots,
         path,
         result,
         stale: false,
@@ -459,14 +486,19 @@ pub(super) fn poll(session: &mut Session) -> bool {
 fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<(), String> {
     let started = Instant::now();
     let doc = session.doc.as_mut().ok_or(CHANGED)?;
-    let root = doc.id_of(job.key).ok_or(CHANGED)?;
-    let bounds = doc.subtree_bounds(root);
-    let longest = (bounds.max - bounds.min).max_element();
-    let world_size = if longest > 0.0 && longest.is_finite() {
-        longest
-    } else {
-        1.0
-    };
+    // 箱形で貼るときの1枚の大きさは、根ごとの外形の一番長い辺。
+    let mut sizes = Vec::with_capacity(job.roots.len());
+    for key in &job.roots {
+        let root = doc.id_of(*key).ok_or(CHANGED)?;
+        let bounds = doc.subtree_bounds(root);
+        let longest = (bounds.max - bounds.min).max_element();
+        let world_size = if longest > 0.0 && longest.is_finite() {
+            longest
+        } else {
+            1.0
+        };
+        sizes.push((root, world_size));
+    }
     let image_id = doc
         .try_add_image(image.bytes, image.mime)
         .map_err(|err| match err {
@@ -475,14 +507,18 @@ fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<
         })?;
     let applied = change_looks(
         session,
-        job.key,
+        &job.roots,
         "画像の貼り付け",
         "画像を貼りました",
         started,
-        |doc, draw, k| {
+        |doc, draw, k, root| {
             if !k.is_finite() || k <= 0.0 {
                 return None;
             }
+            let world_size = sizes
+                .iter()
+                .find(|(id, _)| *id == root)
+                .map_or(1.0, |(_, size)| *size);
             let old = draw.tex.and_then(|id| doc.tex_use(id));
             let mut tex = vertex_mapping(doc, draw).unwrap_or(TexUse {
                 image: None,
@@ -521,41 +557,51 @@ fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<
     Ok(())
 }
 
+/// 根の全部の描画の見た目を `change` で替え、履歴の1回分にする（根ごとの `SetLooks` を並べる。
+/// 根が1つなら、今までと同じ1つ）。`change` は文書・描画・部品の倍率・根の番号を受け取る。
 fn change_looks(
     session: &mut Session,
-    key: NodeKey,
+    roots: &[NodeKey],
     label: &'static str,
     message: &str,
     started: Instant,
-    change: impl Fn(&Document, &Draw, f32) -> Option<([f32; 4], Option<TexUse>)>,
+    change: impl Fn(&Document, &Draw, f32, NodeId) -> Option<([f32; 4], Option<TexUse>)>,
 ) -> Result<bool, &'static str> {
     let doc = session.doc.as_mut().ok_or(SELECT_PART)?;
-    let id = doc.id_of(key).ok_or(CHANGED)?;
-    let before = doc.subtree_looks(key).map_err(|_| CHANGED)?;
-    let mut after = before.clone();
-    let mut at = 0;
-    for node in doc.subtree(id).map(NodeId) {
-        let k = scale(doc, node);
-        for slot in 0..doc.draws(node).len() {
-            let draw = doc.draws(node)[slot];
-            if let Some((base_color, use_)) = change(doc, &draw, k) {
-                let tex = use_
-                    .map(|tex| doc.add_tex_use(tex))
-                    .transpose()
-                    .map_err(|_| "貼り方を文書に追加できませんでした")?;
-                after[at] = DrawLook { base_color, tex };
+    let mut edits = Vec::with_capacity(roots.len());
+    for &key in roots {
+        let id = doc.id_of(key).ok_or(CHANGED)?;
+        let before = doc.subtree_looks(key).map_err(|_| CHANGED)?;
+        let mut after = before.clone();
+        let mut at = 0;
+        for node in doc.subtree(id).map(NodeId) {
+            let k = scale(doc, node);
+            for slot in 0..doc.draws(node).len() {
+                let draw = doc.draws(node)[slot];
+                if let Some((base_color, use_)) = change(doc, &draw, k, id) {
+                    let tex = use_
+                        .map(|tex| doc.add_tex_use(tex))
+                        .transpose()
+                        .map_err(|_| "貼り方を文書に追加できませんでした")?;
+                    after[at] = DrawLook { base_color, tex };
+                }
+                at += 1;
             }
-            at += 1;
+        }
+        if before != after {
+            edits.push(Edit::SetLooks { key, before, after });
         }
     }
-    if before == after {
+    if edits.is_empty() {
         return Ok(false);
     }
-    let step = Step::new(
-        label,
-        vec![Edit::SetLooks { key, before, after }],
-        Some(key),
-    );
+    let step = if let [only] = roots {
+        Step::new(label, edits, Some(*only))
+    } else {
+        let doc = &*doc;
+        let primary = session.selection.and_then(|id| doc.key(id));
+        Step::new(label, edits, primary).with_selection(session.picked.keys(doc))
+    };
     let applied = edit::execute(session, step).ok_or("画像の変更を確定できませんでした")?;
     if applied.retextured {
         session.scene_dirty.instances = true;
@@ -578,12 +624,20 @@ pub(super) fn adjust(session: &mut Session, adjustment: Adjustment) {
     if session.block_edit_if_locked() {
         return;
     }
-    let Some(key) = session
-        .selection
-        .and_then(|id| session.doc.as_ref()?.key(id))
-    else {
+    if session.selection.is_none() {
+        return;
+    }
+    let Some(doc) = session.doc.as_ref() else {
         return;
     };
+    let roots: Vec<NodeKey> = session
+        .selection_roots()
+        .iter()
+        .filter_map(|root| doc.key(*root))
+        .collect();
+    if roots.is_empty() {
+        return;
+    }
     let (label, message) = match adjustment {
         Adjustment::Remove => ("画像を外す", "画像を外しました"),
         Adjustment::Size(size) if size.is_finite() && size > 0.0 => {
@@ -597,11 +651,11 @@ pub(super) fn adjust(session: &mut Session, adjustment: Adjustment) {
     };
     if let Err(reason) = change_looks(
         session,
-        key,
+        &roots,
         label,
         message,
         Instant::now(),
-        |doc, draw, k| {
+        |doc, draw, k, _| {
             let mut tex = *doc.tex_use(draw.tex?)?;
             tex.image?;
             match adjustment {

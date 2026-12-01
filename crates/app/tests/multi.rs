@@ -131,7 +131,7 @@ fn rows_and_select_all() {
     assert_eq!(session.selection, Some(NodeId(3)));
     assert_eq!(session.status_text, "部品 8 個を選びました");
     // 根は一番上の1つ（親と子が両方選ばれていれば、親だけ）。
-    assert_eq!(session.selection_roots(), vec![NodeId(0)]);
+    assert_eq!(&*session.selection_roots(), [NodeId(0)]);
     // 基準が見えていなければ、最後の部品が基準になる。
     session.apply(Command::Select(Some(NodeId(6))));
     session.apply(Command::SelectAll);
@@ -243,8 +243,343 @@ fn a_selection_written_directly_is_adopted_as_a_single_one() {
     toggle(&mut session, 4);
     session.selection = Some(NodeId(9));
     assert_eq!(picked(&session), vec![9]);
-    assert_eq!(session.selection_roots(), vec![NodeId(9)]);
+    assert_eq!(&*session.selection_roots(), [NodeId(9)]);
     session.apply(Command::FitSelection);
     assert_eq!(picked(&session), vec![9]);
     assert_eq!(session.selection, Some(NodeId(9)));
+}
+
+// ---- 操作を選択の全部に当てる（1個・複数・親子まじり）
+
+/// 文書と表示の設定をビット単位で比べるための文字列。
+fn snapshot(session: &Session) -> String {
+    let doc = session.doc.as_ref().unwrap();
+    let mut out = String::new();
+    for (index, node) in doc.nodes().iter().enumerate() {
+        out.push_str(&format!("{node:?} {:?}\n", doc.draws(NodeId(index as u32))));
+    }
+    let hidden: Vec<u32> = session
+        .review
+        .as_ref()
+        .unwrap()
+        .visibility
+        .hidden_own()
+        .map(|id| id.0)
+        .collect();
+    out.push_str(&format!("{hidden:?}"));
+    out
+}
+
+/// 選び方3通り: 1個（車輪）、複数（親の違う車輪とランプ）、親子まじり（腕と、その子の腕の先）。
+fn cases() -> [(&'static str, Vec<u32>); 3] {
+    [
+        ("1個", vec![3]),
+        ("複数", vec![3, 11]),
+        ("親子まじり", vec![9, 10]),
+    ]
+}
+
+fn select(session: &mut Session, ids: &[u32]) {
+    session.apply(Command::Select(None));
+    for id in ids {
+        toggle(session, *id);
+    }
+}
+
+/// 操作 → 取り消し → やり直しで、文書がビット単位に戻り、選択も操作の前へ戻ることを確かめる。
+/// 履歴は1回分だけ増える。返すのは、操作の後の状態にした `Session`。
+fn round_trip(case: &str, ids: &[u32], op: impl Fn(&mut Session)) -> Session {
+    let mut session = sample_session();
+    select(&mut session, ids);
+    let before = snapshot(&session);
+    let picked_before = picked(&session);
+    let primary_before = session.selection;
+    op(&mut session);
+    let after = snapshot(&session);
+    assert_ne!(after, before, "{case}: 文書が変わっていない");
+    assert_eq!(session.history.len(), 1, "{case}: 履歴は1回分");
+    // 写しを選び直す操作（複製）か。
+    let copied = names(&session).iter().any(|name| name.ends_with("コピー"));
+    session.apply(Command::Undo);
+    assert_eq!(snapshot(&session), before, "{case}: 取り消しで戻らない");
+    if ids.len() == 1 && copied {
+        // 1個の複製は、0.1.0 と同じ（写しを選び、取り消すと選択は外れる）。
+        assert!(picked(&session).is_empty(), "{case}");
+    } else {
+        assert_eq!(picked(&session), picked_before, "{case}: 選択が戻らない");
+        assert_eq!(session.selection, primary_before, "{case}: 基準が戻らない");
+    }
+    session.apply(Command::Redo);
+    assert_eq!(
+        snapshot(&session),
+        after,
+        "{case}: やり直しで同じにならない"
+    );
+    session
+}
+
+fn world_x(session: &Session, key: u64) -> f32 {
+    let doc = session.doc.as_ref().unwrap();
+    let id = doc.id_of(model_reviewer_core::doc::NodeKey(key)).unwrap();
+    doc.world(id).translation.x
+}
+
+#[test]
+fn arrows_move_every_root_once() {
+    use model_reviewer::command::{Axis, Tool};
+    let start = sample_session();
+    for (case, ids) in cases() {
+        let session = round_trip(case, &ids, |session| {
+            session.apply(Command::SetTool(Tool::Move));
+            session.apply(Command::Nudge {
+                axis: Axis::X,
+                sign: 1,
+                fine: false,
+            });
+        });
+        // どの部品も同じだけ動く。親と子が両方選ばれていても、子が動くのは親の動きの1回だけ。
+        let step = world_x(&session, u64::from(ids[0])) - world_x(&start, u64::from(ids[0]));
+        assert!(step > 0.0, "{case}");
+        for key in 0..12u64 {
+            let moved = world_x(&session, key) - world_x(&start, key);
+            let expect = match (case, key) {
+                ("1個", 3) | ("複数", 3 | 11) | ("親子まじり", 9 | 10) => step,
+                _ => 0.0,
+            };
+            assert!((moved - expect).abs() < 1.0e-5, "{case} {key}: {moved}");
+        }
+        // 1個のときの履歴は、選択が1つだった頃と同じ大きさ（`SetLocal` 1つ）。
+        if case == "1個" {
+            assert_eq!(session.history.bytes(), 224);
+        }
+    }
+}
+
+#[test]
+fn key_entry_moves_every_root_and_refuses_axis_scale() {
+    use model_reviewer::command::{Axis, KeyInput, Tool};
+    let start = sample_session();
+    for (case, ids) in cases() {
+        let session = round_trip(case, &ids, |session| {
+            session.apply(Command::SetTool(Tool::Move));
+            session.apply(Command::BeginKeyTransform(Axis::X));
+            session.apply(Command::KeyTransformInput(KeyInput::Char('2')));
+            session.apply(Command::CommitTransform);
+        });
+        for id in &ids {
+            let moved = world_x(&session, u64::from(*id)) - world_x(&start, u64::from(*id));
+            assert!((moved - 2.0).abs() < 1.0e-4, "{case} {id}: {moved}");
+        }
+    }
+    // 複数のとき、軸ごとの拡大は始めずに理由を出す（1個なら始まる）。
+    let mut session = sample_session();
+    select(&mut session, &[3, 11]);
+    session.apply(Command::SetTool(Tool::Scale));
+    session.apply(Command::BeginKeyTransform(Axis::X));
+    assert!(session.transform.is_none());
+    assert!(
+        session.status_text.contains("同じ倍率"),
+        "{}",
+        session.status_text
+    );
+    select(&mut session, &[3]);
+    session.apply(Command::BeginKeyTransform(Axis::X));
+    assert!(session.transform.is_some());
+}
+
+#[test]
+fn handles_drag_every_root_and_only_uniform_scale_is_offered() {
+    use model_reviewer::command::{Handle, Tool};
+    use model_reviewer::session::{GIZMO_SIZE, gizmo_frame};
+    use model_reviewer::ui::gizmo_view::grab_points;
+    let mut session = sample_session();
+    select(&mut session, &[3, 11]);
+    session.apply(Command::SetTool(Tool::Move));
+    let view = [VIEW[0] as f32, VIEW[1] as f32];
+    let frame = gizmo_frame(&session, view, GIZMO_SIZE).unwrap();
+    // 中心は選択全体の外形の中心。
+    let center = session.selection_bounds().center();
+    assert!(frame.pivot.distance(center) < 1.0e-4);
+    let ndc = |p: Vec2| Vec2::new(p.x / view[0] * 2.0 - 1.0, 1.0 - p.y / view[1] * 2.0);
+    let grab = grab_points(session.tool, &frame)
+        .into_iter()
+        .find(|(handle, _)| *handle == Handle::MoveX)
+        .unwrap()
+        .1;
+    let before = snapshot(&session);
+    session.apply(Command::BeginTransform {
+        handle: Handle::MoveX,
+        ndc: ndc(grab),
+    });
+    let transform = session.transform.as_ref().unwrap();
+    assert_eq!(transform.roots.len(), 2);
+    // 変形の途中は、どちらの部品も「動いている」。文書はまだ変わらない。
+    assert!(session.transform_moves(NodeId(3)) && session.transform_moves(NodeId(11)));
+    assert!(!session.transform_moves(NodeId(4)));
+    session.apply(Command::DragTransform {
+        ndc: ndc(grab) + Vec2::new(0.15, 0.0),
+    });
+    assert_eq!(snapshot(&session), before);
+    session.apply(Command::CommitTransform);
+    assert_ne!(snapshot(&session), before);
+    assert_eq!(session.history.len(), 1);
+    session.apply(Command::Undo);
+    assert_eq!(snapshot(&session), before);
+    assert_eq!(picked(&session), vec![3, 11]);
+
+    // 複数のときの拡大は、全体を同じ倍率で拡大するハンドルだけ。
+    session.apply(Command::SetTool(Tool::Scale));
+    session.apply(Command::BeginTransform {
+        handle: Handle::ScaleX,
+        ndc: Vec2::ZERO,
+    });
+    assert!(session.transform.is_none());
+    assert!(session.status_text.contains("同じ倍率"));
+}
+
+#[test]
+fn duplicate_copies_every_root_once() {
+    for (case, ids) in cases() {
+        let session = round_trip(case, &ids, |session| {
+            session.apply(Command::DuplicateSelected);
+        });
+        let doc = session.doc.as_ref().unwrap();
+        let copies: Vec<&str> = doc
+            .nodes()
+            .iter()
+            .map(|node| &*node.name)
+            .filter(|name| name.ends_with("コピー"))
+            .collect();
+        match case {
+            "1個" => {
+                assert_eq!(copies, ["wheel_FL コピー"]);
+                assert_eq!(doc.node_count(), 13);
+            }
+            "複数" => {
+                assert_eq!(copies, ["wheel_FL コピー", "lamp コピー"]);
+                assert_eq!(doc.node_count(), 14);
+                // 写しは、それぞれ元の直後に入る。
+                assert_eq!(doc.name(NodeId(4)), "wheel_FL コピー");
+                assert_eq!(doc.name(NodeId(13)), "lamp コピー");
+            }
+            _ => {
+                // 親と子が両方選ばれていても、写しは親の部分木の1つだけ。
+                assert_eq!(copies, ["arm コピー"]);
+                assert_eq!(doc.node_count(), 14);
+            }
+        }
+        let count = copies.len();
+        // 複製の直後は、写しの全部を選ぶ（やり直しの後は、基準の写し1個）。
+        let mut session = session;
+        assert_eq!(names(&session).len(), 1, "{case}");
+        session.apply(Command::Undo);
+        select(&mut session, &ids);
+        session.apply(Command::DuplicateSelected);
+        let selected = names(&session);
+        assert_eq!(selected.len(), count, "{case}");
+        assert!(selected.iter().all(|name| name.ends_with("コピー")));
+        if case == "複数" {
+            assert_eq!(session.status_text, "部品 2 個を複製しました");
+        }
+    }
+}
+
+#[test]
+fn delete_removes_every_root_once() {
+    for (case, ids) in cases() {
+        let session = round_trip(case, &ids, |session| {
+            session.apply(Command::DeleteSelected);
+        });
+        let count = session.doc.as_ref().unwrap().node_count();
+        let expect = match case {
+            "1個" => 11,
+            _ => 10,
+        };
+        assert_eq!(count, expect, "{case}");
+        assert!(picked(&session).is_empty());
+    }
+    // 書きかけの注釈が、どの根の範囲にあっても断る。
+    let mut session = sample_session();
+    session.apply(Command::SetAnnotateMode(true));
+    let doc = session.doc.as_ref().unwrap();
+    let center = doc.subtree_bounds(NodeId(11)).center();
+    let ndc = session
+        .camera
+        .project(center, VIEW[0] as f32 / VIEW[1] as f32)
+        .expect("ランプは視野の中");
+    session.apply(Command::ViewClick { ndc });
+    let draft = session.draft.as_ref().expect("下書き").node;
+    let other = if draft == NodeId(3) { 4 } else { 3 };
+    select(&mut session, &[other, draft.0]);
+    session.apply(Command::DeleteSelected);
+    assert_eq!(session.doc.as_ref().unwrap().node_count(), 12);
+    assert!(session.status_text.contains("書きかけの注釈"));
+}
+
+#[test]
+fn hide_and_color_apply_to_every_root() {
+    for (case, ids) in cases() {
+        let session = round_trip(case, &ids, |session| {
+            session.apply(Command::HideSelected);
+        });
+        let hidden: Vec<u32> = session
+            .review
+            .as_ref()
+            .unwrap()
+            .visibility
+            .hidden_own()
+            .map(|id| id.0)
+            .collect();
+        let expect = match case {
+            "1個" => vec![3],
+            "複数" => vec![3, 11],
+            _ => vec![9],
+        };
+        assert_eq!(hidden, expect, "{case}");
+
+        let session = round_trip(case, &ids, |session| {
+            session.apply(Command::SetColor([0.0, 1.0, 0.0]));
+        });
+        let doc = session.doc.as_ref().unwrap();
+        for root in session.selection_roots().iter() {
+            for index in doc.subtree(*root) {
+                for draw in doc.draws(NodeId(index)) {
+                    assert_eq!(draw.base_color[..3], [0.0, 1.0, 0.0], "{case}");
+                }
+            }
+        }
+        // 色の欄は、根の全部が同じ色なら、その色を出す。
+        let view = model_reviewer::session::selection_color(&session).unwrap();
+        assert_eq!(
+            view.state,
+            model_reviewer::session::ColorState::One([0, 255, 0]),
+            "{case}"
+        );
+    }
+    // 選んでいない部品の色は変わらない。
+    let mut session = sample_session();
+    select(&mut session, &[3, 11]);
+    let other = session.doc.as_ref().unwrap().draws(NodeId(4))[0].base_color;
+    session.apply(Command::SetColor([1.0, 0.0, 0.0]));
+    assert_eq!(
+        session.doc.as_ref().unwrap().draws(NodeId(4))[0].base_color,
+        other
+    );
+}
+
+#[test]
+fn number_fields_are_for_a_single_part() {
+    use model_reviewer::command::Trs;
+    let mut session = sample_session();
+    select(&mut session, &[3, 11]);
+    let before = snapshot(&session);
+    let trs = Trs {
+        translation: glam::Vec3::new(5.0, 5.0, 5.0),
+        ..Trs::default()
+    };
+    session.apply(Command::PreviewLocal(trs));
+    assert!(session.transform.is_none());
+    session.apply(Command::CommitLocal(trs));
+    assert_eq!(snapshot(&session), before);
+    assert!(session.history.is_empty());
 }

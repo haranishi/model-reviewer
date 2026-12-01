@@ -69,7 +69,9 @@
   - 追加する試験（単体）: `app/tests/multi.rs`（新規）に、足す・外す・範囲・全部・Esc、構造の変更の後も選択が同じ部品を指すこと、描画へ渡す値が1個のとき今と同じこと。自動操作の `dump_state_has_selected`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test multi --test select --test undo`、実機で `flow-1`→`flow-2`・`edit-3`
   - _Boundary: `app/src/session/{mod,parts,pick,edit,camera,dims,notes,persist}.rs`、`app/src/{command,gpu_view}.rs`、`app/src/automation/state.rs`、`app/tests/`_ ／ _Depends: C0、R1_ ／ _Requirements: 2.5, 3.3, 3.4, 3.6, 3.9, 3.10_
-- [ ] 2.4 S2 操作を選択の全部に当てる（同じ文書の型 B の行）
+- [x] 2.4 S2 操作を選択の全部に当てる（同じ文書の型 B の行）
+  - 済み（2026-12-01）: `multi.rs` に 7 件（矢印・キーの数値・ハンドル・複製・削除・非表示と色・数値の欄。3通りずつ）、`texture.rs` に 1 件（貼る・大きさ・外す）。全 910 件。実機で `edit-1`〜`edit-3`・`color-1`・`keymove-1`・`tex-2`・`flow-1`→`flow-2`。`heavy-edit` は1回流し、変形100回の履歴が 22,400 バイトで 0.1.0 と同じ、値の桁も同じ（5回ずつの判定は F2）
+  - 自動操作をまとめて流す `measure suite` を足した（手順の本数が増えるため）
   - 変形（ハンドル・キー・矢印）、複製、削除、非表示、色、画像を貼る・外す・大きさ。根が1つなら今の `Edit`、2つ以上なら並べるか、まとめた変更。複数のときの拡大は同じ倍率だけ。色と画像の欄の集計
   - 追加する試験（単体）: 一覧の型 B の行ごとに、1個・複数・親子まじりの3通り（`app/tests/multi.rs` と、既存の `edit`・`undo`・`color`・`texture`・`keymove` に足す）。どれも「操作 → 取り消し → やり直し」で文書がビット単位に戻る
   - 確かめる: 共通4つ、`cargo test -p model-reviewer`、実機で `edit-1`〜`edit-3`・`color-1`・`keymove-1`・`tex-2`・`heavy-edit`（値の桁が変わらない）

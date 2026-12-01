@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
-use model_reviewer_core::doc::NodeKey;
+use model_reviewer_core::doc::{Cut, NodeKey};
 use model_reviewer_core::gizmo::{
     self, Drag, GizmoFrame, Handle, Readout, Tool, Trs, apply_world_delta, compose,
 };
@@ -32,6 +32,9 @@ pub const GIZMO_SIZE: f32 = 90.0;
 const CLEARED_TOO_LARGE: &str = "操作が大きいため、これより前へは戻せません";
 const NOT_FINITE: &str = "変形の結果が有限でないため、確定しませんでした";
 const ZERO_SIZE: &str = "大きさが0になるため、確定しませんでした";
+/// 複数の部品を、軸ごとに違う倍率で拡大しようとしたときの文。
+pub(super) const MULTI_SCALE: &str =
+    "複数の部品は、全体を同じ倍率で拡大します。中央のハンドルを使ってください";
 
 /// 変形の出どころ。
 #[derive(Clone, Debug, PartialEq)]
@@ -63,10 +66,13 @@ impl Session {
 /// 変形中の状態。文書はまだ書き換えていない。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transform {
-    /// 動かす部品（選択の根）の鍵。
+    /// 動かす部品（選択の根）の鍵。根が2つ以上なら、基準の部品を含む根。
     pub key: NodeKey,
-    /// 動かす範囲（選択と子孫の `NodeId` の連続範囲）。
+    /// 描画の定数で送る範囲。根が1つならその部分木、2つ以上なら選択の範囲のうち一番広い1つ
+    /// （残りの根はインスタンスの印で動く）。
     pub nodes: Range<u32>,
+    /// 動かす根の全部（番号の昇順）。選択が1個なら `key` だけ。
+    pub roots: Vec<NodeKey>,
     pub source: TransformSource,
     /// ワールド空間での差分の行列 D。
     pub delta: Affine3A,
@@ -104,30 +110,36 @@ pub fn gizmo_frame(session: &Session, viewport: [f32; 2], size: f32) -> Option<G
     if !tool_has_gizmo(session.tool) {
         return None;
     }
-    let id = session.selection?;
+    session.selection?;
     let doc = session.doc.as_ref()?;
+    // 操作が当たるのは根（選んだ部品のうち、祖先が選ばれていないもの）。選択が1個なら、その部品。
+    let roots = session.selection_roots();
+    let id = *roots.first()?;
     let node = doc.node(id)?;
-    let range = doc.subtree(id);
     let mut visible = Aabb::empty();
-    if let Some(review) = session.review.as_ref() {
-        for index in range.clone() {
-            let child = NodeId(index);
-            if review.visibility.effective(child) {
-                visible = visible.union(doc.world_aabb(child));
+    let mut all = Aabb::empty();
+    for root in roots.iter() {
+        if let Some(review) = session.review.as_ref() {
+            for index in doc.subtree(*root) {
+                let child = NodeId(index);
+                if review.visibility.effective(child) {
+                    visible = visible.union(doc.world_aabb(child));
+                }
             }
+        }
+        if visible.is_empty() {
+            all = all.union(doc.subtree_bounds(*root));
         }
     }
     let pivot = if !visible.is_empty() {
         visible.center()
+    } else if all.is_empty() {
+        node.world.translation.into()
     } else {
-        let all = doc.subtree_bounds(id);
-        if all.is_empty() {
-            node.world.translation.into()
-        } else {
-            all.center()
-        }
+        all.center()
     };
-    let axes = if session.tool == Tool::Scale {
+    // 根が2つ以上のときの軸はワールド（部品ごとに向きが違う）。
+    let axes = if session.tool == Tool::Scale && roots.len() == 1 {
         let m = node.world.matrix3;
         [
             unit_or(m.x_axis.into(), Vec3::X),
@@ -206,19 +218,16 @@ pub(super) fn begin_transform(session: &mut Session, handle: Handle, ndc: Vec2) 
         return;
     }
     cancel_transform(session);
-    let Some(id) = session.selection else {
-        return;
-    };
     let Some(frame) = session_frame(session) else {
         return;
     };
-    let Some(doc) = session.doc.as_ref() else {
+    let Some((key, nodes, roots)) = transform_target(session) else {
         return;
     };
-    let Some(key) = doc.key(id) else {
+    if roots.len() > 1 && matches!(handle, Handle::ScaleX | Handle::ScaleY | Handle::ScaleZ) {
+        session.status_text = MULTI_SCALE.to_owned();
         return;
-    };
-    let nodes = doc.subtree(id);
+    }
     let Some(drag) = Drag::begin(handle, &frame, ndc) else {
         session.status_text = "この向きからは動かせません。視点を変えてください".to_owned();
         return;
@@ -226,6 +235,7 @@ pub(super) fn begin_transform(session: &mut Session, handle: Handle, ndc: Vec2) 
     session.transform = Some(Transform {
         key,
         nodes,
+        roots,
         source: TransformSource::Gizmo(drag),
         delta: Affine3A::IDENTITY,
         readout: None,
@@ -283,34 +293,115 @@ pub(super) fn commit_transform(session: &mut Session) {
         return;
     }
     let started = Instant::now();
-    let Some(doc) = session.doc.as_ref() else {
-        return;
-    };
-    let Some(id) = doc.id_of(transform.key) else {
-        return;
-    };
-    let Some(node) = doc.node(id) else {
-        return;
-    };
-    let parent_world = node
-        .parent
-        .and_then(|parent| doc.node(parent))
-        .map_or(Affine3A::IDENTITY, |parent| parent.world);
-    let before = node.local;
-    let accepted = match apply_world_delta(&parent_world, &node.world, &transform.delta) {
-        Some(after) => {
-            let changed =
-                commit_local_matrix(session, transform.key, before, after, label_of(&transform));
+    let label = label_of(&transform);
+    let accepted = match commit_world_delta(session, &transform.roots, &transform.delta, label) {
+        Committed::Refused => false,
+        Committed::Unchanged => true,
+        Committed::Changed => {
             session.metrics.edit_commit = Some(started.elapsed());
-            changed || after == before
-        }
-        None => {
-            session.status_text = NOT_FINITE.to_owned();
-            false
+            true
         }
     };
     if keyed && !accepted {
         session.transform = Some(transform);
+    }
+}
+
+/// ワールドの差分を確定した結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Committed {
+    /// 履歴に積んだ。
+    Changed,
+    /// どの部品も動かなかった（積んでいない）。
+    Unchanged,
+    /// 断った（理由は状態欄）。文書は変えていない。
+    Refused,
+}
+
+/// 変形の対象。根が1つなら、その部品と部分木（選択が1個だった頃と同じ）。2つ以上なら、基準の
+/// 部品を含む根と、選択の範囲のうち一番広い1つと、根の全部。
+pub(super) fn transform_target(session: &Session) -> Option<(NodeKey, Range<u32>, Vec<NodeKey>)> {
+    let doc = session.doc.as_ref()?;
+    session.selection?;
+    let roots = session.selection_roots();
+    if let [only] = &*roots {
+        let key = doc.key(*only)?;
+        return Some((key, doc.subtree(*only), vec![key]));
+    }
+    let keys: Vec<NodeKey> = roots.iter().filter_map(|id| doc.key(*id)).collect();
+    let ranges = session.frame_selection()?;
+    let nodes = ranges.selected.clone()?;
+    let primary = session
+        .selection
+        .and_then(|id| {
+            roots
+                .iter()
+                .rev()
+                .find(|root| doc.subtree(**root).contains(&id.0))
+        })
+        .or(roots.first())
+        .and_then(|root| doc.key(*root))?;
+    (keys.len() == roots.len()).then_some((primary, nodes, keys))
+}
+
+/// ワールドの差分 `delta` を、根の全部の `local` へ入れて、履歴の1回分にする。根が1つなら
+/// `SetLocal` 1つ（選択が1個だった頃と同じ）。1つでも入れられない根があれば、全部をやめる。
+pub(super) fn commit_world_delta(
+    session: &mut Session,
+    roots: &[NodeKey],
+    delta: &Affine3A,
+    label: &'static str,
+) -> Committed {
+    let Some(doc) = session.doc.as_ref() else {
+        return Committed::Refused;
+    };
+    let mut edits = Vec::with_capacity(roots.len());
+    for &key in roots {
+        let Some(node) = doc.id_of(key).and_then(|id| doc.node(id)) else {
+            return Committed::Refused;
+        };
+        let parent_world = node
+            .parent
+            .and_then(|parent| doc.node(parent))
+            .map_or(Affine3A::IDENTITY, |parent| parent.world);
+        let before = node.local;
+        let Some(after) = apply_world_delta(&parent_world, &node.world, delta) else {
+            session.status_text = NOT_FINITE.to_owned();
+            return Committed::Refused;
+        };
+        if let [_] = roots {
+            // 1個の道。確かめと状態欄の文は `commit_local_matrix` が受け持つ。
+            return if commit_local_matrix(session, key, before, after, label) {
+                Committed::Changed
+            } else if after == before {
+                Committed::Unchanged
+            } else {
+                Committed::Refused
+            };
+        }
+        if !after.is_finite() {
+            session.status_text = NOT_FINITE.to_owned();
+            return Committed::Refused;
+        }
+        let det = after.matrix3.determinant();
+        if !det.is_finite() || det.abs() < 1.0e-30 {
+            session.status_text = ZERO_SIZE.to_owned();
+            return Committed::Refused;
+        }
+        if after != before {
+            edits.push(Edit::SetLocal { key, before, after });
+        }
+    }
+    if edits.is_empty() {
+        return Committed::Unchanged;
+    }
+    let primary = session.selection.and_then(|id| doc.key(id));
+    let step = Step::new(label, edits, primary).with_selection(session.picked.keys(doc));
+    if execute(session, step).is_some() {
+        session.status_text = format!("{label}を確定しました");
+        Committed::Changed
+    } else {
+        Committed::Refused
     }
 }
 
@@ -369,6 +460,10 @@ pub(super) fn preview_local(session: &mut Session, trs: Trs) {
     if session.block_edit_if_locked() {
         return;
     }
+    // 数値の欄は、選択が1個のときだけ（複数のときは欄を出さない）。
+    if session.picked.len() > 1 {
+        return;
+    }
     let Some(id) = session.selection else {
         return;
     };
@@ -406,6 +501,7 @@ pub(super) fn preview_local(session: &mut Session, trs: Trs) {
     session.transform = Some(Transform {
         key,
         nodes,
+        roots: vec![key],
         source: TransformSource::Field,
         delta,
         readout: None,
@@ -419,6 +515,10 @@ pub(super) fn commit_local(session: &mut Session, trs: Trs) {
         session.scene_dirty.drag = true;
     }
     if session.block_edit_if_locked() {
+        return;
+    }
+    if session.picked.len() > 1 {
+        session.status_text = "数値の欄は、部品を1個だけ選んだときに使えます".to_owned();
         return;
     }
     let started = Instant::now();
@@ -511,7 +611,8 @@ fn step_history(session: &mut Session, back: bool) {
         return;
     };
     let label = applied.label;
-    after_applied(session, &applied, true, before);
+    let origin = if back { Origin::Undo } else { Origin::Redo };
+    after_applied(session, &applied, origin, before);
     session.metrics.undo_redo = Some(started.elapsed());
     session.status_text = if back {
         format!("戻しました: {label}")
@@ -523,12 +624,19 @@ fn step_history(session: &mut Session, back: bool) {
 /// 1回分を文書とレビューに適用してから履歴に積む。断られたら `None`（何も変わらない）。
 pub(super) fn execute(session: &mut Session, step: Step) -> Option<Applied> {
     let before = Before::of(session);
+    // 2個以上を選んでいる間の操作は、取り消しの後に選ぶ並びを覚える（1個のときは足さない。
+    // 履歴の1回分の大きさは、選択が1つだった頃と同じ）。
+    let step = if before.picked.len() > 1 && step.selection().is_empty() {
+        step.with_selection(before.picked.clone())
+    } else {
+        step
+    };
     let (Some(doc), Some(review)) = (session.doc.as_mut(), session.review.as_mut()) else {
         return None;
     };
     match session.history.execute(step, doc, review) {
         Ok((applied, pushed)) => {
-            after_applied(session, &applied, false, before);
+            after_applied(session, &applied, Origin::Fresh, before);
             note_pushed(session, pushed);
             Some(applied)
         }
@@ -580,8 +688,18 @@ impl Before {
     }
 }
 
+/// 適用の出どころ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// いま行った操作。
+    Fresh,
+    Undo,
+    Redo,
+}
+
 /// 適用の後始末。番号の付け替え、選択、GPUの更新の種類、未保存の印。
-fn after_applied(session: &mut Session, applied: &Applied, from_history: bool, before: Before) {
+fn after_applied(session: &mut Session, applied: &Applied, origin: Origin, before: Before) {
+    let from_history = origin != Origin::Fresh;
     let selection_before = session.selection;
     let draft_before = session.draft.as_ref().map(|draft| draft.node);
     if applied.structure {
@@ -605,15 +723,22 @@ fn after_applied(session: &mut Session, applied: &Applied, from_history: bool, b
     }
     if from_history {
         let doc = session.doc.as_ref();
-        if !applied.selection.is_empty() {
-            // 複数を選んで行った操作。選んでいた並びへ戻す。
+        let select = applied
+            .select
+            .and_then(|key| doc.and_then(|doc| doc.id_of(key)));
+        // 並び（`Step::with_selection`）は「操作の前に選んでいた部品」。取り消しでは、その並びへ
+        // 戻す（基準は並びの最後）。やり直しでは、操作が選び直した部品（写し・まとめ役）があれば
+        // それを、無ければ同じ並びを選ぶ。
+        let created = applied
+            .select
+            .is_some_and(|key| !applied.selection.contains(&key));
+        if !applied.selection.is_empty() && (origin == Origin::Undo || !created) {
             let keys = applied.selection.clone();
-            super::parts::select_keys(session, &keys, applied.select);
+            super::parts::select_keys(session, &keys, None);
             if session.selection != selection_before {
                 session.selected_annotation = None;
             }
-        } else if let Some(key) = applied.select
-            && let Some(id) = doc.and_then(|doc| doc.id_of(key))
+        } else if let Some(id) = select
             && (session.selection != Some(id) || session.picked.len() > 1)
         {
             super::parts::set_single(session, Some(id));
@@ -729,10 +854,18 @@ pub(super) fn duplicate_selected(session: &mut Session) {
     if session.block_edit_if_locked() {
         return;
     }
-    let Some(id) = session.selection else {
+    if session.selection.is_none() {
         session.status_text = "複製する部品を選んでください".to_owned();
         return;
+    }
+    let roots = session.selection_roots();
+    let Some(&id) = roots.first() else {
+        return;
     };
+    if roots.len() > 1 {
+        duplicate_many(session, &roots);
+        return;
+    }
     let started = Instant::now();
     let Some(doc) = session.doc.as_mut() else {
         return;
@@ -757,16 +890,128 @@ pub(super) fn duplicate_selected(session: &mut Session) {
     session.status_text = format!("部品 {} 個を複製しました", grouped(count as u64));
 }
 
+/// 根が2つ以上の複製。根ごとの写しを、それぞれ元の直後へ、1回の作り直しで入れる。写しの全部を
+/// 選ぶ（基準は、基準だった部品を含む根の写し）。
+fn duplicate_many(session: &mut Session, roots: &[NodeId]) {
+    let started = Instant::now();
+    let primary = session.selection;
+    let Some(doc) = session.doc.as_mut() else {
+        return;
+    };
+    let before = session.picked.keys(doc);
+    let mut cuts = Vec::with_capacity(roots.len());
+    let mut copies = Vec::with_capacity(roots.len());
+    let mut primary_copy = None;
+    let mut count = 0usize;
+    // 写しを入れた後の番号は、前に入れた写しの分だけ後ろへずれる。
+    let mut shift = 0u32;
+    for &root in roots {
+        let range = doc.subtree(root);
+        let Some(key) = doc.key(root) else {
+            return;
+        };
+        let Ok((place, piece)) = doc.duplicate_subtree(key) else {
+            session.status_text = "複製できませんでした".to_owned();
+            return;
+        };
+        let Some(copy) = piece.root_key() else {
+            return;
+        };
+        if primary.is_some_and(|id| range.contains(&id.0)) {
+            primary_copy = Some(copy);
+        }
+        let len = piece.nodes.len() as u32;
+        cuts.push(Cut {
+            at: range.end + shift,
+            parent: place.parent,
+            piece,
+        });
+        copies.push(copy);
+        count += len as usize;
+        shift += len;
+    }
+    let select = primary_copy.or(copies.last().copied());
+    let step = Step::new("複製", vec![Edit::InsertMany { cuts }], select).with_selection(before);
+    if execute(session, step).is_none() {
+        return;
+    }
+    super::parts::select_keys(session, &copies, select);
+    session.selected_annotation = None;
+    session.metrics.edit_commit = Some(started.elapsed());
+    session.status_text = format!("部品 {} 個を複製しました", grouped(count as u64));
+}
+
+/// 根が2つ以上の削除。1回の作り直しで取り除く。書きかけの注釈が、どの根の範囲にあっても断る。
+fn delete_many(session: &mut Session, roots: &[NodeId]) {
+    let Some(doc) = session.doc.as_ref() else {
+        return;
+    };
+    let ranges: Vec<Range<u32>> = roots.iter().map(|root| doc.subtree(*root)).collect();
+    let inside = |node: u32| ranges.iter().any(|range| range.contains(&node));
+    if session
+        .draft
+        .as_ref()
+        .is_some_and(|draft| inside(draft.node.0))
+    {
+        session.status_text = DRAFT_BLOCKS_DELETE.to_owned();
+        return;
+    }
+    let keys: Vec<NodeKey> = roots.iter().filter_map(|root| doc.key(*root)).collect();
+    let Some(request) = Edit::remove_many_request(doc, &keys) else {
+        return;
+    };
+    let notes = session.review.as_ref().map_or(0, |review| {
+        review
+            .annotations
+            .iter()
+            .filter(|note| inside(note.node.0))
+            .count()
+    });
+    let count: usize = ranges.iter().map(|range| range.len()).sum();
+    let primary = session.selection.and_then(|id| doc.key(id));
+    let before = session.picked.keys(doc);
+    let started = Instant::now();
+    let step = Step::new("削除", vec![request], primary).with_selection(before);
+    if execute(session, step).is_none() {
+        return;
+    }
+    session.metrics.edit_commit = Some(started.elapsed());
+    session.status_text = deleted_text(count, notes);
+}
+
+fn deleted_text(count: usize, notes: usize) -> String {
+    if notes > 0 {
+        format!(
+            "部品 {} 個と注釈 {} 件を削除しました",
+            grouped(count as u64),
+            grouped(notes as u64)
+        )
+    } else {
+        format!("部品 {} 個を削除しました", grouped(count as u64))
+    }
+}
+
+const DRAFT_BLOCKS_DELETE: &str =
+    "書きかけの注釈があるため削除できません。先に注釈を登録するか取り消してください";
+
 /// 選択した部品と子孫を文書から除き、付いていた注釈も一緒に除く（要件9.4）。書きかけの
 /// 注釈の下書きがある部品は削除しない（要件9.6）。
 pub(super) fn delete_selected(session: &mut Session) {
     if session.block_edit_if_locked() {
         return;
     }
-    let Some(id) = session.selection else {
+    if session.selection.is_none() {
         session.status_text = "削除する部品を選んでください".to_owned();
         return;
+    }
+    let roots = session.selection_roots();
+    let Some(&id) = roots.first() else {
+        return;
     };
+    if roots.len() > 1 {
+        delete_many(session, &roots);
+        return;
+    }
     let Some(doc) = session.doc.as_ref() else {
         return;
     };
@@ -776,9 +1021,7 @@ pub(super) fn delete_selected(session: &mut Session) {
         .as_ref()
         .is_some_and(|draft| range.contains(&draft.node.0))
     {
-        session.status_text =
-            "書きかけの注釈があるため削除できません。先に注釈を登録するか取り消してください"
-                .to_owned();
+        session.status_text = DRAFT_BLOCKS_DELETE.to_owned();
         return;
     }
     let Some(key) = doc.key(id) else {
@@ -801,15 +1044,7 @@ pub(super) fn delete_selected(session: &mut Session) {
         return;
     }
     session.metrics.edit_commit = Some(started.elapsed());
-    session.status_text = if notes > 0 {
-        format!(
-            "部品 {} 個と注釈 {} 件を削除しました",
-            grouped(count as u64),
-            grouped(notes as u64)
-        )
-    } else {
-        format!("部品 {} 個を削除しました", grouped(count as u64))
-    };
+    session.status_text = deleted_text(count, notes);
 }
 
 /// 鍵の部品を選ぶ（構造を変えた直後の選択）。

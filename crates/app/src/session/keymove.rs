@@ -8,13 +8,13 @@
 
 use glam::{Affine3A, Vec3};
 use model_reviewer_core::camera::grid_spacing;
-use model_reviewer_core::gizmo::{Handle, Tool, apply_world_delta, key_delta};
+use model_reviewer_core::gizmo::{Handle, Tool, key_delta};
 use model_reviewer_core::section::Axis;
 
 use crate::command::KeyInput;
 
 use super::Session;
-use super::edit::{KeyEntry, Transform, TransformSource, commit_local_matrix, gizmo_frame};
+use super::edit::{KeyEntry, Transform, TransformSource, gizmo_frame};
 
 /// 打てる文字の数の上限。
 pub const MAX_TEXT: usize = 32;
@@ -273,22 +273,21 @@ pub(super) fn begin(session: &mut Session, axis: Axis) {
         }
         Some(_) => return,
         None => {
-            let Some(id) = session.selection else {
+            let Some((key, nodes, roots)) = super::edit::transform_target(session) else {
                 return;
             };
-            let Some(doc) = session.doc.as_ref() else {
+            if roots.len() > 1 && is_scale(handle) {
+                // キーでの拡大は軸ごとの倍率だけなので、複数のときは始めない。
+                session.status_text = super::edit::MULTI_SCALE.to_owned();
                 return;
-            };
-            let Some(key) = doc.key(id) else {
-                return;
-            };
+            }
             if pivot_and_axes(session).is_none() {
                 return;
             }
-            let nodes = doc.subtree(id);
             session.transform = Some(Transform {
                 key,
                 nodes,
+                roots,
                 source: TransformSource::Keys(KeyEntry {
                     handle,
                     text: String::new(),
@@ -373,7 +372,7 @@ pub(super) fn nudge(session: &mut Session, axis: Axis, sign: i8, fine: bool) {
     let Some(handle) = handle_for(Tool::Move, axis) else {
         return;
     };
-    let Some(id) = session.selection else {
+    let Some((_, _, roots)) = super::edit::transform_target(session) else {
         return;
     };
     let Some((pivot, axes)) = pivot_and_axes(session) else {
@@ -384,21 +383,9 @@ pub(super) fn nudge(session: &mut Session, axis: Axis, sign: i8, fine: bool) {
     let Some(state) = key_delta(handle, pivot, axes, value) else {
         return;
     };
-    let Some(doc) = session.doc.as_ref() else {
-        return;
-    };
-    let (Some(node), Some(key)) = (doc.node(id), doc.key(id)) else {
-        return;
-    };
-    let parent_world = node
-        .parent
-        .and_then(|parent| doc.node(parent))
-        .map_or(Affine3A::IDENTITY, |parent| parent.world);
-    let before = node.local;
-    let Some(after) = apply_world_delta(&parent_world, &node.world, &state.world_delta) else {
-        return;
-    };
-    if commit_local_matrix(session, key, before, after, "移動") {
+    // 根の全部を同じだけ動かし、履歴の1回分にする（根が1つなら、今までと同じ `SetLocal` 1つ）。
+    let committed = super::edit::commit_world_delta(session, &roots, &state.world_delta, "移動");
+    if committed == super::edit::Committed::Changed {
         let shown = f64::from(session.units.to_display(value));
         let sign = if shown < 0.0 { "−" } else { "+" };
         session.status_text = format!(

@@ -32,6 +32,7 @@ pub struct Moved { pub key: NodeKey, pub from_at: u32, pub from_parent: Option<N
                    pub before: Affine3A, pub after: Affine3A }                      // from_at は移す前の番号
 impl Step { pub fn with_selection(self, keys: Vec<NodeKey>) -> Self; }              // 取り消しの後に選ぶ並び。基準は今の `select`
 ```
+- 並びは「操作の前に選んでいた部品」（選んだ順。最後が基準）。2個以上を選んでいる間の操作には、`session::edit::execute` が自動で付ける（根が1つでも、親と子を両方選んでいれば付く。1個のときは付けない）。取り消しでは、この並びを選び直す。やり直しでは、操作が選び直した部品（`select` が並びに無い鍵＝写しやまとめ役）があればそれを1個、無ければ同じ並びを選ぶ。
 - 実装での変更（2026-12-01）: `Step.select` は公開の項目をやめ、`select()` と `selection()` で読む。並びを別の項目で足すと `Step` が 80 バイトから増え、選択が1個の操作の履歴の大きさ（変形1回 224 バイト）が変わるためである。1個までは鍵をそのまま、複数のときだけ並びを別に確保する。
 - **1個のときは今の `Edit` を使う。** `Remove`・`Insert`・`SetLocal`・`SetColors`・`SetLooks`・`SetVisible` の意味と大きさは変えない（L8 と、履歴のバイト数の記録が変わらない）。
 - 複数の変形・色・画像・非表示は、今の `Edit` を根の数だけ並べる。新しい種類は要らない。

@@ -195,7 +195,9 @@ fn selection_color_json(session: &Session) -> Option<Value> {
         ColorState::One(rgb) => ("one", Some(model_reviewer_core::color::to_hex(rgb))),
         ColorState::Mixed { .. } => ("mixed", None),
     };
-    let linear: Vec<_> = color::draw_colors(session.doc.as_ref()?, session.selection?)
+    // 根の全部を数える。選択が1個なら、その部品と子孫（今までと同じ値）。
+    let roots = session.selection_roots();
+    let linear: Vec<_> = color::root_colors(session.doc.as_ref()?, &roots)
         .take(8)
         .collect();
     Some(json!({ "state": state, "srgb": srgb, "linear": linear }))

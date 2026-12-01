@@ -334,6 +334,52 @@ fn export(s: &mut Session, to: &Path) {
     });
 }
 
+/// 複数を選んで貼る・大きさを変える・外す。どれも根の全部に当たり、履歴の1回分になる。
+/// 親と子が両方選ばれていれば、親の部分木に1回だけ当たる。
+#[test]
+fn paste_size_and_remove_apply_to_every_selected_root() {
+    let (wheel, arm, tip, lamp) = (NodeId(3), NodeId(9), NodeId(10), NodeId(11));
+    let mut s = opened("multi", &sample_glb(), wheel.0);
+    // 車輪・腕・腕の先（腕の子）を選ぶ。根は車輪と腕。
+    s.apply(Command::SelectToggle(arm));
+    s.apply(Command::SelectToggle(tip));
+    let before = [looks(&s, wheel), looks(&s, arm), looks(&s, lamp)];
+    paste(&mut s, png("multi"));
+    assert_eq!(s.history.len(), 1);
+    assert!(looks(&s, wheel).iter().all(|l| l.tex.is_some()));
+    assert!(looks(&s, arm).iter().all(|l| l.tex.is_some()));
+    assert_eq!(looks(&s, lamp), before[2]);
+    assert_eq!(s.doc.as_ref().unwrap().images().count(), 1);
+    // 画像の欄は、根の全部を数える（1枚）。
+    let view = model_reviewer::session::texture_view(&s).unwrap();
+    assert!(view.has_image && view.has_box);
+    let pasted = [looks(&s, wheel), looks(&s, arm)];
+    // 取り消すと全部が戻り、選択も貼る前の3個に戻る。
+    s.apply(Command::Undo);
+    assert_eq!(
+        [looks(&s, wheel), looks(&s, arm)],
+        [before[0].clone(), before[1].clone()]
+    );
+    assert_eq!(s.picked_sorted(), [wheel, arm, tip]);
+    assert_eq!(s.selection, Some(tip));
+    s.apply(Command::Redo);
+    assert_eq!([looks(&s, wheel), looks(&s, arm)], pasted);
+
+    // 大きさ: 根の全部の箱形の投影が同じ大きさになる。
+    s.apply(Command::SetTextureSize(0.25));
+    assert_eq!(s.history.len(), 2);
+    let view = model_reviewer::session::texture_view(&s).unwrap();
+    assert!((view.world_size.unwrap() - 0.25).abs() < 1.0e-6);
+    // 外す: 根の全部から外れる。
+    s.apply(Command::RemoveTexture);
+    assert_eq!(s.history.len(), 3);
+    assert!(looks(&s, wheel).iter().all(|l| l.tex.is_none()));
+    assert!(looks(&s, arm).iter().all(|l| l.tex.is_none()));
+    s.apply(Command::Undo);
+    s.apply(Command::Undo);
+    assert_eq!([looks(&s, wheel), looks(&s, arm)], pasted);
+}
+
 #[test]
 fn paste_applies_to_selection_and_descendants() {
     let arm = NodeId(9);

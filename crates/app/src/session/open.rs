@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use model_reviewer_core::doc::NodeKey;
 use model_reviewer_core::identity::ModelIdentity;
 use model_reviewer_core::scene::LoadWarning;
 use model_reviewer_core::texture::{ImageId, chain_bytes, sniff};
@@ -377,7 +376,7 @@ enum DropKind {
 pub(super) struct DropProbe {
     path: PathBuf,
     result: mpsc::Receiver<Result<DropKind, String>>,
-    target: Result<NodeKey, &'static str>,
+    target: Result<super::texture::PasteTarget, &'static str>,
     pub stale: bool,
     deadline: Instant,
 }

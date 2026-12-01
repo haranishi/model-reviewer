@@ -32,8 +32,16 @@ pub(crate) fn draw_colors(doc: &Document, id: NodeId) -> impl Iterator<Item = [f
         .map(|draw| draw.base_color)
 }
 
-fn color_state(doc: &Document, id: NodeId) -> ColorState {
-    let mut colors = draw_colors(doc, id).map(|[r, g, b, _]| [r, g, b].map(f32::to_bits));
+/// 根の全部の描画の基本色（根の順、その中は部品の順、描画の順）。
+pub(crate) fn root_colors<'a>(
+    doc: &'a Document,
+    roots: &'a [NodeId],
+) -> impl Iterator<Item = [f32; 4]> + 'a {
+    roots.iter().flat_map(|root| draw_colors(doc, *root))
+}
+
+fn color_state(doc: &Document, roots: &[NodeId]) -> ColorState {
+    let mut colors = root_colors(doc, roots).map(|[r, g, b, _]| [r, g, b].map(f32::to_bits));
     let Some(first) = colors.next() else {
         return ColorState::NoFaces;
     };
@@ -79,7 +87,14 @@ fn color_note(model: &Model, textures: bool) -> Option<&'static str> {
 pub fn selection_color(session: &Session) -> Option<ColorView> {
     let doc = session.doc.as_ref()?;
     let id = session.selection?;
-    let selection_rev = (doc.key(id)?.0, session.history.doc_rev());
+    // 色は根の全部を数える。選択が1個なら、今までと同じ値（その部品の鍵と文書の版）。
+    let roots = session.selection_roots();
+    let slot = if session.picked_count() > 1 {
+        u64::MAX - session.selection_rev()
+    } else {
+        doc.key(id)?.0
+    };
+    let selection_rev = (slot, session.history.doc_rev());
     let locked = session.edits_locked();
     if let Some(view) = session
         .color_cache
@@ -94,19 +109,23 @@ pub fn selection_color(session: &Session) -> Option<ColorView> {
             DisplayMode::Faces | DisplayMode::FacesAndLines
         )
         && session.textures.displayed() > 0
-        && doc.subtree(id).map(NodeId).any(|node| {
-            session
-                .review
-                .as_ref()
-                .is_none_or(|r| r.visibility.effective(node))
-                && doc
-                    .draws(node)
-                    .iter()
-                    .filter_map(|draw| doc.tex_use(draw.tex?)?.image)
-                    .any(|image| session.textures.is_resident(image))
-        });
+        && roots
+            .iter()
+            .flat_map(|root| doc.subtree(*root))
+            .map(NodeId)
+            .any(|node| {
+                session
+                    .review
+                    .as_ref()
+                    .is_none_or(|r| r.visibility.effective(node))
+                    && doc
+                        .draws(node)
+                        .iter()
+                        .filter_map(|draw| doc.tex_use(draw.tex?)?.image)
+                        .any(|image| session.textures.is_resident(image))
+            });
     let view = ColorView {
-        state: color_state(doc, id),
+        state: color_state(doc, &roots),
         note: color_note(doc.base(), textured),
         locked,
         selection_rev,
@@ -123,29 +142,46 @@ pub fn set_color(session: &mut Session, rgb: [f32; 3]) {
     let Some(doc) = session.doc.as_ref() else {
         return;
     };
-    let Some(key) = session.selection.and_then(|id| doc.key(id)) else {
+    if session.selection.is_none() {
         return;
-    };
+    }
+    let roots = session.selection_roots();
+    if roots.is_empty() {
+        return;
+    }
     if !rgb.iter().all(|value| (0.0..=1.0).contains(value)) {
         session.status_text = "色の値が範囲外です".to_owned();
         return;
     }
     let started = Instant::now();
-    let Ok(before) = doc.subtree_colors(key) else {
-        return;
-    };
     let bits = rgb.map(f32::to_bits);
-    if before
-        .iter()
-        .all(|&[r, g, b, _]| [r, g, b].map(f32::to_bits) == bits)
-    {
+    // 根ごとの `SetColors` を並べる（根が1つなら、今までと同じ1つ）。もうその色の根は入れない。
+    let mut edits = Vec::with_capacity(roots.len());
+    for root in roots.iter() {
+        let Some(key) = doc.key(*root) else {
+            return;
+        };
+        let Ok(before) = doc.subtree_colors(key) else {
+            return;
+        };
+        if before
+            .iter()
+            .all(|&[r, g, b, _]| [r, g, b].map(f32::to_bits) == bits)
+        {
+            continue;
+        }
+        edits.push(Edit::SetColors { key, before, rgb });
+    }
+    if edits.is_empty() {
         return;
     }
-    let step = Step::new(
-        "色の変更",
-        vec![Edit::SetColors { key, before, rgb }],
-        Some(key),
-    );
+    let step = if let ([Edit::SetColors { key, .. }], 1) = (edits.as_slice(), roots.len()) {
+        let key = *key;
+        Step::new("色の変更", edits, Some(key))
+    } else {
+        let primary = session.selection.and_then(|id| doc.key(id));
+        Step::new("色の変更", edits, primary).with_selection(session.picked.keys(doc))
+    };
     if edit::execute(session, step).is_some() {
         session.metrics.edit_commit = Some(started.elapsed());
         // 履歴の上限を超えたときは execute が出した理由を残す。

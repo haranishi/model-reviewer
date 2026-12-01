@@ -92,7 +92,7 @@ pub fn measure_worlds(session: &Session) -> [Option<glam::Vec3>; 2] {
         let node = doc.node(id)?;
         let world = node.world.transform_point3(point.local);
         let world = match session.transform.as_ref() {
-            Some(transform) if transform.nodes.contains(&id.0) => {
+            Some(transform) if session.transform_moves(id) => {
                 transform.delta.transform_point3(world)
             }
             _ => world,

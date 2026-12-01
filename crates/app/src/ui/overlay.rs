@@ -82,7 +82,7 @@ pub fn placed_markers(session: &Session, rect: egui::Rect) -> Vec<MarkerPlace> {
 /// 変形中なら、動かしている範囲の点に差分の行列を掛ける。2つめは動かしている点か。
 fn moved_point(session: &Session, node: NodeId, world: glam::Vec3) -> (glam::Vec3, bool) {
     match session.transform.as_ref() {
-        Some(transform) if transform.nodes.contains(&node.0) => {
+        Some(transform) if session.transform_moves(node) => {
             (transform.delta.transform_point3(world), true)
         }
         _ => (world, false),

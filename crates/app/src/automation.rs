@@ -137,6 +137,11 @@ enum Op {
     LoadReview(PathStep),
     SaveReview(PathStep),
     ExportGlb(PathStep),
+    /// STL の写しを書く。単位・向き・範囲は省略できる（mm・Z が上・見えている全部）。
+    ExportStl {
+        path: PathStep,
+        choice: crate::command::StlChoice,
+    },
     PasteTexture(PathStep),
     WaitIdle,
     DragView {
@@ -198,6 +203,12 @@ enum Op {
         path: PathStep,
         tolerance: f64,
     },
+    /// 状態の1か所（JSON ポインタ）が、手順に書いた値と同じこと。
+    AssertValue {
+        pointer: String,
+        equals: Value,
+        tolerance: f64,
+    },
     Quit,
 }
 
@@ -208,6 +219,7 @@ impl Op {
             Self::LoadReview(_) => "load_review",
             Self::SaveReview(_) => "save_review",
             Self::ExportGlb(_) => "export_glb",
+            Self::ExportStl { .. } => "export_stl",
             Self::PasteTexture(_) => "paste_texture",
             Self::WaitIdle => "wait_idle",
             Self::DragView { .. } => "drag_view",
@@ -222,6 +234,7 @@ impl Op {
             Self::DumpState(_) => "dump_state",
             Self::Sample { .. } => "sample",
             Self::AssertState { .. } => "assert_state_equals",
+            Self::AssertValue { .. } => "assert_state_value",
             Self::Quit => "quit",
         }
     }
@@ -578,6 +591,13 @@ impl Automation {
                 session.apply(Command::ExportGlb(self.resolve(&path)?));
                 self.mark_ok();
             }
+            Op::ExportStl { path, choice } => {
+                session.apply(Command::ExportStl {
+                    path: self.resolve(&path)?,
+                    choice,
+                });
+                self.mark_ok();
+            }
             Op::PasteTexture(path) => {
                 session.apply(Command::PasteTexture(self.resolve(&path)?));
                 if let Some(reason) = &session.paste_error {
@@ -767,6 +787,18 @@ impl Automation {
                 let actual = state::comparable(state_value(session));
                 let expected = state::comparable(expected);
                 values_match(&actual, &expected, tolerance, "$")?;
+                self.mark_ok();
+            }
+            Op::AssertValue {
+                pointer,
+                equals,
+                tolerance,
+            } => {
+                let state = state_value(session);
+                let actual = state
+                    .pointer(&pointer)
+                    .ok_or_else(|| format!("状態に {pointer} がありません"))?;
+                values_match(actual, &equals, tolerance, &pointer)?;
                 self.mark_ok();
             }
             Op::Sample { label, frames } => {

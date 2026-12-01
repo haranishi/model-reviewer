@@ -1158,3 +1158,55 @@ fn new_document_is_dumped_as_new() {
     let dims = &cube["selection_dims"];
     assert!(!dims.is_null(), "{cube}");
 }
+
+#[test]
+fn export_stl_parses_options() {
+    use crate::command::StlChoice;
+    use model_reviewer_core::units::{UnitLabel, UpAxis};
+    let dir = scratch("parse-export-stl");
+    let script = dir.join("steps.json");
+    let out = dir.join("out");
+    let parse = |step: serde_json::Value| {
+        fs::write(&script, json!({"steps": [step]}).to_string()).unwrap();
+        load_script(&script, &out)
+    };
+    // 省略すると mm・Z が上・見えている全部。
+    let run = parse(json!({"op": "export_stl", "path": "copy.stl"})).unwrap();
+    assert!(matches!(
+        &run.steps[0].op,
+        Op::ExportStl { choice, .. } if *choice == StlChoice::default()
+    ));
+    assert_eq!(run.steps[0].op.name(), "export_stl");
+    let run = parse(json!({
+        "op": "export_stl", "path": "copy.stl", "unit": "cm", "up": "y", "selected_only": true
+    }))
+    .unwrap();
+    let expected = StlChoice {
+        unit: UnitLabel::Cm,
+        up: UpAxis::Y,
+        selected_only: true,
+    };
+    assert!(matches!(&run.steps[0].op, Op::ExportStl { choice, .. } if *choice == expected));
+    let run = parse(json!({"op": "export_stl", "path": "copy.stl", "unit": "m"})).unwrap();
+    assert!(matches!(
+        &run.steps[0].op,
+        Op::ExportStl { choice, .. } if choice.unit == UnitLabel::M && choice.up == UpAxis::Z
+    ));
+    for (key, bad, message) in [
+        ("unit", json!("inch"), "unit は mm、cm、m のいずれかです"),
+        ("unit", json!(1), "unit は mm、cm、m のいずれかです"),
+        ("up", json!("x"), "up は z、y のいずれかです"),
+        (
+            "selected_only",
+            json!("yes"),
+            "selected_only は true か false です",
+        ),
+    ] {
+        let mut step = json!({"op": "export_stl", "path": "copy.stl"});
+        step[key] = bad;
+        assert!(parse(step).err().unwrap().contains(message), "{key}");
+    }
+    assert!(parse(json!({"op": "export_stl", "path": "copy.stl", "format": "stl"})).is_err());
+    assert!(parse(json!({"op": "export_stl"})).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}

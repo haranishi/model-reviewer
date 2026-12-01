@@ -157,6 +157,7 @@ pub(super) fn refuse_empty(session: &mut Session) {
 }
 
 pub(super) fn export_glb(session: &mut Session, path: PathBuf) {
+    session.export_panel = false;
     if session.is_exporting() {
         session.status_text = "すでに書き出し中です".to_owned();
         return;

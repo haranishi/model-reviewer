@@ -29,6 +29,7 @@ pub const VIEWS_SAVE: &str = "views.save";
 pub const STATUS_WARNINGS: &str = "status.warnings";
 pub const STATUS_TEXTURES: &str = "status.textures";
 pub const STATUS_DETAILS: &str = "status.details";
+pub const STATUS_EXPORT_CANCEL: &str = "status.export_cancel";
 pub const DIALOG_CONFIRM: &str = "dialog.confirm";
 pub const DIALOG_CANCEL: &str = "dialog.cancel";
 pub const HELP_CLOSE: &str = "help.close";

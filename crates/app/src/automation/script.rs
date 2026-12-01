@@ -118,6 +118,49 @@ fn parse_step(value: &Value) -> Result<Step, String> {
             reject_unknown(map, &["op", "timeout_secs", "path", "relative_to"])?;
             Op::ExportGlb(parse_path(map, PathBase::Out)?)
         }
+        "export_stl" => {
+            reject_unknown(
+                map,
+                &[
+                    "op",
+                    "timeout_secs",
+                    "path",
+                    "relative_to",
+                    "unit",
+                    "up",
+                    "selected_only",
+                ],
+            )?;
+            let defaults = crate::command::StlChoice::default();
+            let unit = match map.get("unit").map(Value::as_str) {
+                None => defaults.unit,
+                Some(Some("mm")) => model_reviewer_core::units::UnitLabel::Mm,
+                Some(Some("cm")) => model_reviewer_core::units::UnitLabel::Cm,
+                Some(Some("m")) => model_reviewer_core::units::UnitLabel::M,
+                Some(_) => return Err("unit は mm、cm、m のいずれかです".to_owned()),
+            };
+            let up = match map.get("up") {
+                None => defaults.up,
+                Some(value) => value
+                    .as_str()
+                    .and_then(model_reviewer_core::units::UpAxis::from_key)
+                    .ok_or_else(|| "up は z、y のいずれかです".to_owned())?,
+            };
+            let selected_only = match map.get("selected_only") {
+                None => defaults.selected_only,
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| "selected_only は true か false です".to_owned())?,
+            };
+            Op::ExportStl {
+                path: parse_path(map, PathBase::Out)?,
+                choice: crate::command::StlChoice {
+                    unit,
+                    up,
+                    selected_only,
+                },
+            }
+        }
         "wait_idle" => {
             reject_unknown(map, &["op", "timeout_secs"])?;
             Op::WaitIdle
@@ -246,6 +289,24 @@ fn parse_step(value: &Value) -> Result<Step, String> {
             )?;
             Op::AssertState {
                 path: parse_path(map, PathBase::Script)?,
+                tolerance: parse_tolerance(map.get("tolerance"))?,
+            }
+        }
+        "assert_state_value" => {
+            reject_unknown(
+                map,
+                &["op", "timeout_secs", "pointer", "equals", "tolerance"],
+            )?;
+            let pointer = required_string(map, "pointer")?;
+            if !pointer.starts_with('/') {
+                return Err("pointer は / で始めます（例: /export_copy/triangles）".to_owned());
+            }
+            Op::AssertValue {
+                pointer,
+                equals: map
+                    .get("equals")
+                    .cloned()
+                    .ok_or_else(|| "equals が必要です".to_owned())?,
                 tolerance: parse_tolerance(map.get("tolerance"))?,
             }
         }

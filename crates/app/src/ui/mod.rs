@@ -16,6 +16,7 @@ pub mod details;
 pub mod dialogs;
 pub mod dims;
 pub mod empty;
+pub mod export_panel;
 pub mod gizmo_view;
 pub mod help;
 pub mod ids;
@@ -98,6 +99,8 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> [u3
     let platform = Platform::current();
     if session.dialog.is_some() {
         dialogs::show(ui, session, out);
+    } else if session.export_panel {
+        export_panel::show(ui, &export_panel::input(session), out);
     } else if session.keys.open {
         let input = keys::KeysInput {
             rows: keys::build_rows(&session.keymap, platform),

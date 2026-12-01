@@ -22,7 +22,9 @@ use model_reviewer_core::snap::{SnapSettings, SnapTarget};
 use model_reviewer_core::units::{UnitLabel, Units, UpAxis};
 use model_reviewer_render::DisplayMode;
 
-use crate::command::{Command, DialogButton, DialogRequest, PanelKind, SceneDirty};
+use crate::command::{
+    Command, DialogButton, DialogRequest, ExportChoice, ExportFormat, PanelKind, SceneDirty,
+};
 use crate::exporter::protection::FileHistory;
 use crate::exporter::{ExportHandle, ExportHooks, ExportStage};
 use crate::keymap::store::Store;
@@ -37,6 +39,7 @@ pub mod color;
 mod dims;
 mod edit;
 mod export;
+pub mod export_stl;
 pub mod keymove;
 mod keys;
 mod measure;
@@ -213,6 +216,14 @@ pub struct Session {
     load_hooks: LoadHooks,
     /// 実行中のGLB書き出し。
     pub(super) export_job: Option<ExportJob>,
+    /// 実行中の STL の書き出し（渡すための写し）。
+    pub(super) stl_job: Option<export_stl::StlJob>,
+    /// 小窓「書き出し」が開いているか、と、そこで選んだもの（同じ起動の間は覚える）。
+    pub export_panel: bool,
+    pub export_choice: ExportChoice,
+    /// 直近の STL の書き出しの結果と、断った理由。
+    pub export_copy: Option<export_stl::StlCopy>,
+    pub export_copy_error: Option<String>,
     pub(super) export_hooks: ExportHooks,
     pub(super) paste_hooks: texture::PasteHooks,
     /// 直近の書き出しの失敗理由（自動操作の `wait_idle` 用）。次の書き出し・読み込みで消える。
@@ -326,6 +337,11 @@ impl Default for Session {
             staged_pick: None,
             load_hooks: LoadHooks::default(),
             export_job: None,
+            stl_job: None,
+            export_panel: false,
+            export_choice: ExportChoice::default(),
+            export_copy: None,
+            export_copy_error: None,
             export_hooks: ExportHooks::default(),
             paste_hooks: texture::PasteHooks::default(),
             export_error: None,
@@ -548,6 +564,28 @@ impl Session {
                     export::refuse_empty(self);
                 }
             }
+            Command::OpenExportPanel => {
+                if self.is_exporting() {
+                    self.status_text = "すでに書き出し中です".to_owned();
+                } else if self.is_loading_replacement() {
+                    self.block_edit_if_locked();
+                } else if self.doc.is_none()
+                    || (self.model_ref.is_none() && !self.is_new_document())
+                {
+                    self.status_text = "モデルを開くと書き出せます".to_owned();
+                } else if export::nothing_to_export(self) {
+                    export::refuse_empty(self);
+                } else {
+                    // 形式は毎回 GLB から始める。単位・向き・範囲は前の値のまま。
+                    self.export_choice.format = ExportFormat::Glb;
+                    self.export_panel = true;
+                }
+            }
+            Command::CloseExportPanel => self.export_panel = false,
+            Command::SetExportChoice(choice) => self.export_choice = choice,
+            Command::ExportStlDialog => {}
+            Command::ExportStl { path, choice } => export_stl::export_stl(self, path, choice),
+            Command::CancelExport => export_stl::cancel(self),
             Command::NewDocument => open::new_guarded(self),
             Command::OpenModel(path) => open::open_guarded(self, path, LoadOptions::default()),
             Command::LoadReview(path) => open::review_guarded(self, path),
@@ -772,7 +810,8 @@ impl Session {
     }
 
     pub fn poll_exporter(&mut self) -> bool {
-        export::poll(self)
+        let glb = export::poll(self);
+        export_stl::poll(self) || glb
     }
 
     pub fn set_load_hooks(&mut self, hooks: LoadHooks) {
@@ -795,7 +834,12 @@ impl Session {
     }
 
     pub fn is_exporting(&self) -> bool {
-        self.export_job.is_some()
+        self.export_job.is_some() || self.stl_job.is_some()
+    }
+
+    /// STL の書き出しの進み具合（済んだ三角形の数と全体）。
+    pub fn stl_progress(&self) -> Option<(u64, u64)> {
+        self.stl_job.as_ref().map(|job| (job.done, job.total))
     }
 
     pub fn export_stage(&self) -> Option<ExportStage> {
@@ -1758,6 +1802,7 @@ fn interrupts_transform(cmd: &Command, transform: Option<&Transform>) -> bool {
         | Command::DuplicateSelected
         | Command::DeleteSelected
         | Command::ExportGlb(_)
+        | Command::ExportStl { .. }
         | Command::NewDocument
         | Command::SetTool(_) => true,
         _ => false,

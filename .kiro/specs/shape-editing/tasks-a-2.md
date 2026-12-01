@@ -35,7 +35,8 @@
   - 追加する試験（単体）: `core/tests/solid.rs`（新規）と `stl/tests/write.rs`（新規）。[design-a-testing.md](design-a-testing.md) の「閉じた形」「STL を書く」の行の全部。試験名の目安: `shapes_are_closed_and_plane_is_open`、`split_by_material_is_closed_together`、`small_budget_gives_the_same_report`、`written_file_reopens_within_1e_6`、`twenty_mm_box_has_coordinate_twenty`、`mirrored_part_faces_outward`、`same_input_same_bytes`、`header_has_no_solid_prefix`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core --test solid`、`cargo test -p model-reviewer-stl --test write`
   - _Boundary: `core/src/{solid,lib}.rs`、`core/tests/solid.rs`、`stl/src/{write,lib,error}.rs`、`stl/tests/write.rs`_ ／ _Depends: なし（C0 の後ならいつでも）_ ／ _Requirements: 2.9, 5.2, 5.4, 5.6, 5.8_
-- [ ] 4.2 X2 STL の書き出しをつなぐ（同じ文書の「仕事の流れ」「小窓と結果」）
+- [x] 4.2 X2 STL の書き出しをつなぐ（同じ文書の「仕事の流れ」「小窓と結果」）
+  - 済み: 試験 `export_stl` 7 件と `export_stl_parses_options`、実機で `stlout-1`〜`3`・`stl-1`〜`3`・`new-1`・`guide-08-export` が成功。手順 `assert_state_value` を足した（[design-a-data.md](design-a-data.md)）。小窓の形式は開くたびに GLB へ戻す
   - 別スレッドの仕事（進み具合と「やめる」）、保存先の保護、小窓「書き出し」、結果の一覧、`Command`、自動操作の `export_stl`、状態の `export_copy`、性能値（時間とメモリの増え方）。作業の対象と未書き出しの印を変えない
   - 追加する試験: 単体は `app/tests/export_stl.rs`（新規）に、書いた後も作業の対象・`ModelRef`・未書き出しの印が同じこと、開いたファイルと保護しているファイルを断ること、三角形が無いと断ること、やめると何も残らないこと、選んだ部品だけ、非表示の数。`app/tests/export.rs` は今のまま通す（小窓を開く `Command` に替わる試験だけ、比べる項目を減らさずに直す）。自動操作は `stlout-1`〜`stlout-3`（新規）と `export_stl_parses_options`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test export_stl --test export`、実機で `stlout-1`→`stlout-2`・`stlout-3` と既存の `stl-1`〜`stl-3`・`new-1`

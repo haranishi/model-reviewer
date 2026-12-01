@@ -109,6 +109,21 @@ pub(in crate::automation) fn state_value(session: &Session) -> Value {
             "kinds": measure_kinds(session),
             "delta": crate::session::measure_delta(session).map(vec3_json),
         },
+        // 直近の STL の書き出し（渡すための写し）の結果。無ければ `null`。断られたときは理由だけが入る。
+        "export_copy": session.export_copy.as_ref().map(|copy| json!({
+            "file": copy.path.file_name().map(|name| name.to_string_lossy().into_owned()),
+            "unit": copy.unit.suffix(),
+            "up": crate::session::export_stl::up_name(copy.up).to_lowercase(),
+            "selected_only": copy.selected_only,
+            "triangles": copy.triangles,
+            "skipped": copy.degenerate + copy.collapsed,
+            "collapsed": copy.collapsed,
+            "open_edges": copy.open_edges,
+            "open_parts": copy.open_parts,
+            "hidden_parts": copy.hidden_parts,
+            "size": copy.size.map(f64::from),
+        })),
+        "export_copy_error": session.export_copy_error,
         // 前提の単位（第2段階からの項目。表示の単位は `units`）。
         "unit": session.units.source.suffix(),
         "units": {
@@ -238,6 +253,9 @@ fn keys_json(session: &Session) -> Value {
 pub(super) fn comparable(mut state: Value) -> Value {
     if let Some(root) = state.as_object_mut() {
         root.remove("history");
+        // STL の写しの結果は、作業の状態ではない（書いても作業の対象は変わらない）。
+        root.remove("export_copy");
+        root.remove("export_copy_error");
         if let Some(keys) = root.get_mut("keys").and_then(Value::as_object_mut) {
             keys.remove("source");
             keys.remove("saved");

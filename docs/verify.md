@@ -26,6 +26,7 @@
 | `measure-1` | 2点の距離、部品を動かした後の距離、単位の切り替え、平行投影 |
 | `inspect-1` | 角や辺に吸着する計測、断面（軸・位置・反転、消えた側の当たり）、表示の単位 |
 | `stl-1` → `stl-2`・`stl-3` | 同じ `--out` で各手順を別々に起動する。1 は Y が上の STL のレビュー（`model.stl_up` は `"y"`）と状態を保存する。角から角の 20 mm・注釈・円柱の寸法を確かめ、書き出した GLB のレビューと状態も別名で保存する。2 は GLB のレビューを復元して照合する。3 は見本を既定の Z で開き、STL のレビューを復元して Y で保存した状態と照合する |
+| `stlout-1` → `stlout-2`・`stlout-3` | 1 と 2 は同じ `--out` で順に起動する。1 は見本を動かしてから mm・Z の STL に書き、作業の対象と未書き出しの印が変わらないこと、三角形 524 枚・すき間の辺 0 本を確かめる。2 は書いた STL を開いて外形を照らし、開いたファイルへの書き出しが断られることを見る。3 は机の一式を cm・Y で書き（外形 220 × 88 × 204）、選んだ部品だけも書く |
 | `new-1` | 何も開かずに［新規作成］・原点に大きさ 1 の立方体・レビュー保存が断られる・GLB へ書き出すと作業の対象が移る・Cmd+N で空に戻る |
 | `color-1` | 見本の車輪を赤にし、取り消しとやり直しの状態を照合。16進で青にし、複製だけ黄に変えて移動。書き出した GLB を開き直し、元と複製の色をそれぞれ照合する。状態の `selection_color` に sRGB の16進と最大8件のリニア RGBA が入る |
 | `desk-1` | 新規作成から寸法を cm で入力し、複製と軸キーで机1台（5部品）と椅子4脚（各6部品）を組む。`desk-1-assembled.json` の `nodes` は29件。`report.json` の `samples` で新規作成直後・組み立て後・書き出し後の性能値を比べる |
@@ -37,7 +38,7 @@
 | `heavy-edit`・`heavy-inspect` | 下の重いモデルで性能を測る（先に生成する）。`heavy-inspect` は吸着の探索300回・断面の矢印のドラッグ・重い STL を開く |
 | `measure-open`・`measure-empty`・`measure-new`・`measure-orbit` | 軽さを測る道具が使う手順。前の3つは状態を書いた後、無い部品を待ち続ける（道具が終わらせる）ので、単独では流さない。[軽さの基準と測り方](measurements-lightness.md) |
 
-手順の `op` は `open_model`、`load_review`、`save_review`、`export_glb`、`paste_texture`、`wait_idle`、`drag_view`、`drag_widget`、`scroll_view`、`click_view`、`click_widget`、`hover_view`、`type_text`、`key`、`screenshot`、`dump_state`、`assert_state_equals`、`sample`、`quit` です。
+手順の `op` は `open_model`、`load_review`、`save_review`、`export_glb`、`export_stl`、`paste_texture`、`wait_idle`、`drag_view`、`drag_widget`、`scroll_view`、`click_view`、`click_widget`、`hover_view`、`type_text`、`key`、`screenshot`、`dump_state`、`assert_state_equals`、`assert_state_value`、`sample`、`quit` です。`export_stl` は `unit`（mm・cm・m）・`up`（z・y）・`selected_only` を省略できます。断られても手順は止まらず、理由が状態の `export_copy_error` に入ります。`assert_state_value` は状態の1か所（`pointer` は `/export_copy/triangles` の形）を `equals` と比べます。`assert_state_equals` は `export_copy` を比べません。
 
 `open_model` で STL を開くときの既定は `stl_unit: "mm"`、`stl_up: "z"` です。`dump_state` の `stl_up` は `"z"`・`"y"`、STL 以外は `null` です。`click_widget` と `drag_widget` は部品の位置が2回続けて同じになってから押し、`type_text` は入力欄に入力位置が来てから打ちます。
 

@@ -154,6 +154,20 @@ pub enum Command {
     /// 保存先のダイアログを出す（画面側が処理し、`apply` は何もしない）。
     ExportGlbDialog,
     ExportGlb(PathBuf),
+    /// 小窓「書き出し」を開く（「書き出し」のボタンとキー）。形式は GLB に戻る。
+    OpenExportPanel,
+    CloseExportPanel,
+    /// 小窓で選んだ形式・単位・向き・範囲。
+    SetExportChoice(ExportChoice),
+    /// STL の保存先のダイアログを出す（画面側が処理し、`apply` は何もしない）。
+    ExportStlDialog,
+    /// STL の写しを書く。作業の対象と未書き出しの印は変えない。
+    ExportStl {
+        path: PathBuf,
+        choice: StlChoice,
+    },
+    /// STL の書き出しをやめる。
+    CancelExport,
 
     // ---- 第2段階：計測（session/measure.rs） ----
     ClearMeasure,
@@ -279,6 +293,40 @@ pub struct DialogButton {
     pub id: String,
     pub label: String,
     pub command: Command,
+}
+
+/// 書き出しの形式。GLB は続きの作業の土台、STL は渡すための写し。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportFormat {
+    #[default]
+    Glb,
+    Stl,
+}
+
+/// STL に書くときの単位・上の向き・範囲。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StlChoice {
+    pub unit: UnitLabel,
+    pub up: UpAxis,
+    /// 選んだ部品（とその下）だけを書く。
+    pub selected_only: bool,
+}
+
+impl Default for StlChoice {
+    fn default() -> Self {
+        Self {
+            unit: UnitLabel::Mm,
+            up: UpAxis::Z,
+            selected_only: false,
+        }
+    }
+}
+
+/// 小窓「書き出し」で選ぶもの。単位・向き・範囲は、同じ起動の間は覚える。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExportChoice {
+    pub format: ExportFormat,
+    pub stl: StlChoice,
 }
 
 #[derive(Clone, Debug, PartialEq)]

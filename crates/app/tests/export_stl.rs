@@ -1,0 +1,601 @@
+//! STL の書き出し（渡すための写し）。作業の対象を変えないこと、保存先の保護、断る場合、やめる、
+//! 範囲と非表示の数、小窓。GPU は使わない。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use egui_kittest::Harness;
+use glam::Vec3;
+use model_reviewer::automation::WidgetFrame;
+use model_reviewer::command::{Command, ExportChoice, ExportFormat, StlChoice, UnitLabel, UpAxis};
+use model_reviewer::exporter::ExportHooks;
+use model_reviewer::loader::{LoadOptions, LoadPhase};
+use model_reviewer::session::export_stl::{
+    CANCELLED, DONE, NO_SELECTED_TRIANGLES, NO_VISIBLE_TRIANGLES, StlCopy,
+};
+use model_reviewer::session::{Session, SourceKind};
+use model_reviewer::ui::export_panel::{self, ExportPanelInput};
+use model_reviewer_core::gizmo::decompose;
+use model_reviewer_core::math::Aabb;
+use model_reviewer_core::scene::{NodeId, SceneRead};
+use model_reviewer_stl::file_len;
+use model_reviewer_testdata::sample_glb;
+
+const AXLE_FRONT: NodeId = NodeId(2);
+const WHEEL_FL: NodeId = NodeId(3);
+const WHEEL_FR: NodeId = NodeId(4);
+const ARM: NodeId = NodeId(9);
+
+const MM_Z: StlChoice = StlChoice {
+    unit: UnitLabel::Mm,
+    up: UpAxis::Z,
+    selected_only: false,
+};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("export-stl-tests")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn pump_load(session: &mut Session) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let _ = session.poll_loader();
+        let settled = matches!(session.load, LoadPhase::Idle | LoadPhase::Failed(_));
+        let pick_ready = session.model.is_none() || session.pick_index.is_some();
+        if settled && pick_ready && session.loading_file_name.is_none() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "読み込みが終わりません");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn pump_export(session: &mut Session) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.is_exporting() {
+        let _ = session.poll_exporter();
+        assert!(Instant::now() < deadline, "書き出しが終わりません");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn open_sample(dir: &Path) -> (Session, PathBuf) {
+    let path = dir.join("sample.glb");
+    std::fs::write(&path, sample_glb()).unwrap();
+    let mut session = Session::default();
+    session.apply(Command::OpenModel(path.clone()));
+    pump_load(&mut session);
+    assert!(session.model.is_some(), "{}", session.status_text);
+    (session, path)
+}
+
+fn export(session: &mut Session, path: &Path, choice: StlChoice) {
+    session.apply(Command::ExportStl {
+        path: path.to_path_buf(),
+        choice,
+    });
+    pump_export(session);
+}
+
+fn copy_of(session: &Session) -> &StlCopy {
+    session.export_copy.as_ref().unwrap_or_else(|| {
+        panic!(
+            "書けていない: {:?} {}",
+            session.export_copy_error, session.status_text
+        )
+    })
+}
+
+fn triangles_of(session: &Session, ids: impl IntoIterator<Item = NodeId>) -> u64 {
+    let doc = session.doc.as_ref().unwrap();
+    ids.into_iter()
+        .flat_map(|id| doc.draws(id).iter())
+        .map(|draw| (doc.primitive(draw.prim).unwrap().indices.len() / 3) as u64)
+        .sum()
+}
+
+fn all_nodes(session: &Session) -> impl Iterator<Item = NodeId> + use<> {
+    (0..session.doc.as_ref().unwrap().node_count() as u32).map(NodeId)
+}
+
+/// 頂点から求めた外形（部品の外形の箱を回した値ではなく、STL に書く座標と同じ求め方）。
+fn exact_bounds(session: &Session) -> Aabb {
+    let doc = session.doc.as_ref().unwrap();
+    let mut out = Aabb::empty();
+    for id in all_nodes(session) {
+        let world = doc.node(id).unwrap().world;
+        for draw in doc.draws(id) {
+            for vertex in &doc.primitive(draw.prim).unwrap().vertices {
+                let point = world.transform_point3(Vec3::from_array(vertex.position));
+                out.min = out.min.min(point);
+                out.max = out.max.max(point);
+            }
+        }
+    }
+    out
+}
+
+fn has_tmp_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 2.0e-6 * a.abs().max(b.abs()).max(1.0e-3)
+}
+
+#[test]
+fn copy_keeps_target_unsaved_mark_and_history() {
+    let dir = scratch("keeps");
+    let (mut session, glb) = open_sample(&dir);
+    // 形を編集して「未書き出し」にしておく。
+    session.apply(Command::Select(Some(ARM)));
+    let mut trs = decompose(&session.doc.as_ref().unwrap().node(ARM).unwrap().local).unwrap();
+    trs.translation += Vec3::new(0.25, 0.0, 0.0);
+    session.apply(Command::CommitLocal(trs));
+    session.apply(Command::Select(None));
+    assert!(session.doc_unsaved());
+    let (model_ref, history_len, doc_rev) = (
+        session.model_ref.clone(),
+        session.history.len(),
+        session.history.doc_rev(),
+    );
+    let review = session.review.clone();
+    let bounds = exact_bounds(&session);
+    let total = triangles_of(&session, all_nodes(&session));
+
+    let out = dir.join("copy.stl");
+    export(&mut session, &out, MM_Z);
+    let copy = copy_of(&session).clone();
+    assert_eq!(session.status_text, DONE);
+    assert_eq!(
+        session.dialog.as_ref().unwrap().title,
+        "STL を書き出しました"
+    );
+    // 作業の対象・未書き出しの印・履歴・レビューは変わらない。
+    assert_eq!(session.model_ref, model_ref);
+    assert_eq!(session.model_ref.as_ref().unwrap().path, glb);
+    assert!(session.doc_unsaved());
+    assert_eq!(session.history.len(), history_len);
+    assert_eq!(session.history.doc_rev(), doc_rev);
+    assert_eq!(session.review, review);
+    assert_eq!(session.source_kind, SourceKind::Glb);
+    assert!(!session.review_unsaved());
+
+    // ファイル: 長さとヘッダと数。
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(bytes.len() as u64, file_len(copy.triangles));
+    assert!(bytes.starts_with(b"model-reviewer binary STL UNITS=mm UP=Z\0"));
+    assert_eq!(copy.triangles + copy.degenerate + copy.collapsed, total);
+    assert_eq!(
+        (copy.unit, copy.up, copy.hidden_parts),
+        (UnitLabel::Mm, UpAxis::Z, 0)
+    );
+    // 外形は、シーンの (x, y, z) がファイルの (x, −z, y) で、1,000 倍。
+    let size = bounds.max - bounds.min;
+    for (file, scene) in [(0, size.x), (1, size.z), (2, size.y)] {
+        assert!(
+            close(copy.size[file], scene * 1000.0),
+            "{:?} {size}",
+            copy.size
+        );
+    }
+    assert!(!has_tmp_files(&dir));
+
+    // 書いた STL は「開いたファイル」に入らない。同じ場所へもう一度書ける。同じ入力なら同じバイト列。
+    export(&mut session, &out, MM_Z);
+    assert_eq!(copy_of(&session), &copy);
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+
+    // m と Y で書くと、外形はシーンと同じ値になる。
+    let meters = dir.join("meters.stl");
+    let choice = StlChoice {
+        unit: UnitLabel::M,
+        up: UpAxis::Y,
+        selected_only: false,
+    };
+    export(&mut session, &meters, choice);
+    let copy_m = copy_of(&session).clone();
+    for (axis, scene) in [size.x, size.y, size.z].into_iter().enumerate() {
+        assert!(close(copy_m.size[axis], scene), "{:?} {size}", copy_m.size);
+    }
+
+    // 同じ単位と向きで開き直すと、外形と三角形の数が合う。
+    let mut reopened = Session::default();
+    reopened.open_model_with(
+        out.clone(),
+        LoadOptions {
+            stl_unit: Some(UnitLabel::Mm),
+            stl_up: Some(UpAxis::Z),
+        },
+    );
+    pump_load(&mut reopened);
+    assert!(reopened.model.is_some(), "{}", reopened.status_text);
+    let again = exact_bounds(&reopened);
+    // 許す差は、モデルの大きさに対して 1e-6（単位の換算を行って戻すときの丸め）。
+    let slack = 1.0e-6 * size.max_element();
+    assert!(
+        (again.min - bounds.min).abs().max_element() <= slack
+            && (again.max - bounds.max).abs().max_element() <= slack,
+        "{again:?} {bounds:?}"
+    );
+    assert_eq!(
+        triangles_of(&reopened, all_nodes(&reopened)),
+        copy.triangles
+    );
+}
+
+#[test]
+fn opened_and_protected_files_are_refused() {
+    let dir = scratch("refuse");
+    let (mut session, glb) = open_sample(&dir);
+    let original = std::fs::read(&glb).unwrap();
+
+    // 開いたファイルそのもの。
+    export(&mut session, &glb, MM_Z);
+    assert!(session.export_copy.is_none());
+    let reason = session.export_copy_error.clone().unwrap();
+    assert!(
+        reason.contains("開いたファイルへは書き出せません"),
+        "{reason}"
+    );
+    assert_eq!(session.dialog.as_ref().unwrap().title, "書き出せません");
+    assert!(session.export_failed());
+    assert_eq!(std::fs::read(&glb).unwrap(), original);
+
+    // 内容が、開いたモデルと同じファイル。
+    let twin = dir.join("twin.stl");
+    std::fs::write(&twin, &original).unwrap();
+    export(&mut session, &twin, MM_Z);
+    assert!(session.export_copy.is_none());
+    let reason = session.export_copy_error.clone().unwrap();
+    assert!(reason.contains("内容が"), "{reason}");
+    assert_eq!(std::fs::read(&twin).unwrap(), original);
+    assert!(!has_tmp_files(&dir));
+    // 断っても、自動操作の待ちを止める印（GLB の失敗）は立てない。作業はそのまま続けられる。
+    assert_eq!(session.export_error(), None);
+    assert!(!session.is_exporting());
+
+    // 別の名前なら書ける。断った理由は消える。
+    export(&mut session, &dir.join("ok.stl"), MM_Z);
+    assert!(session.export_copy.is_some());
+    assert_eq!(session.export_copy_error, None);
+    assert!(!session.export_failed());
+}
+
+#[test]
+fn nothing_to_write_is_refused_without_a_file() {
+    let dir = scratch("empty");
+    let (mut session, _) = open_sample(&dir);
+    let out = dir.join("none.stl");
+    let selected = StlChoice {
+        selected_only: true,
+        ..MM_Z
+    };
+
+    // 何も選んでいないのに「選んだ部品だけ」。
+    export(&mut session, &out, selected);
+    assert_eq!(
+        session.export_copy_error.as_deref(),
+        Some(NO_SELECTED_TRIANGLES)
+    );
+    // 選んだ部品が非表示。
+    session.apply(Command::Select(Some(WHEEL_FL)));
+    session.apply(Command::SetVisible {
+        node: WHEEL_FL,
+        visible: false,
+    });
+    export(&mut session, &out, selected);
+    assert_eq!(
+        session.export_copy_error.as_deref(),
+        Some(NO_SELECTED_TRIANGLES)
+    );
+    // 全部が非表示。
+    session.apply(Command::SetVisible {
+        node: NodeId(0),
+        visible: false,
+    });
+    export(&mut session, &out, MM_Z);
+    assert_eq!(
+        session.export_copy_error.as_deref(),
+        Some(NO_VISIBLE_TRIANGLES)
+    );
+    assert!(session.export_copy.is_none());
+    assert!(!out.exists());
+    assert!(!has_tmp_files(&dir));
+    assert_eq!(session.metrics.stl_exports, 0);
+}
+
+#[test]
+fn cancelling_leaves_nothing_behind() {
+    let dir = scratch("cancel");
+    let (mut session, _) = open_sample(&dir);
+    let (entered, release) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (seen, gate) = (Arc::clone(&entered), Arc::clone(&release));
+    session.set_export_hooks(ExportHooks {
+        before_write: Some(Arc::new(move || {
+            seen.store(true, Ordering::Release);
+            while !gate.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        })),
+        ..ExportHooks::default()
+    });
+    let out = dir.join("cancelled.stl");
+    std::fs::write(&out, b"keep me").unwrap();
+    session.apply(Command::ExportStl {
+        path: out.clone(),
+        choice: MM_Z,
+    });
+    assert!(session.is_exporting());
+    assert!(session.stl_progress().is_some());
+    // 書き出し中は編集を受け付けない（GLB と同じ）。
+    assert!(session.edits_locked());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !entered.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    session.apply(Command::CancelExport);
+    release.store(true, Ordering::Release);
+    pump_export(&mut session);
+    assert_eq!(session.status_text, CANCELLED);
+    assert!(session.export_copy.is_none());
+    assert_eq!(session.export_copy_error, None);
+    // 前からあったファイルはそのまま。一時ファイルも残らない。
+    assert_eq!(std::fs::read(&out).unwrap(), b"keep me");
+    assert!(!has_tmp_files(&dir));
+    // やめた後は、ふつうに書ける。
+    session.set_export_hooks(ExportHooks::default());
+    export(&mut session, &out, MM_Z);
+    assert!(session.export_copy.is_some());
+    assert_eq!(session.metrics.stl_exports, 2);
+}
+
+#[test]
+fn selected_parts_only_and_hidden_parts_are_counted() {
+    let dir = scratch("scope");
+    let (mut session, _) = open_sample(&dir);
+    let total = triangles_of(&session, all_nodes(&session));
+    let (fl, fr) = (
+        triangles_of(&session, [WHEEL_FL]),
+        triangles_of(&session, [WHEEL_FR]),
+    );
+    assert!(fl > 0 && fr > 0);
+    let selected = StlChoice {
+        selected_only: true,
+        ..MM_Z
+    };
+
+    // 親を選ぶと、その下の見えている部品を書く。
+    session.apply(Command::Select(Some(AXLE_FRONT)));
+    export(&mut session, &dir.join("axle.stl"), selected);
+    let copy = copy_of(&session);
+    let axle = triangles_of(
+        &session,
+        session
+            .doc
+            .as_ref()
+            .unwrap()
+            .subtree(AXLE_FRONT)
+            .map(NodeId),
+    );
+    assert_eq!(copy.triangles + copy.degenerate + copy.collapsed, axle);
+    assert!(copy.selected_only);
+    assert_eq!(copy.hidden_parts, 0);
+
+    // 非表示の部品は書かず、数を結果に出す。
+    session.apply(Command::SetVisible {
+        node: WHEEL_FR,
+        visible: false,
+    });
+    export(&mut session, &dir.join("axle-hidden.stl"), selected);
+    let copy = copy_of(&session);
+    assert_eq!(copy.triangles + copy.degenerate + copy.collapsed, axle - fr);
+    assert_eq!(copy.hidden_parts, 1);
+    export(&mut session, &dir.join("all-hidden.stl"), MM_Z);
+    let copy = copy_of(&session).clone();
+    assert_eq!(
+        copy.triangles + copy.degenerate + copy.collapsed,
+        total - fr
+    );
+    assert_eq!(copy.hidden_parts, 1);
+    assert!(!copy.selected_only);
+    let body = &session.dialog.as_ref().unwrap().body;
+    assert!(body.contains("非表示の部品 1 個は含めていません"), "{body}");
+    assert!(body.contains("色・画像・名前・親子・注釈は STL に入りません"));
+    assert!(body.contains("続きの作業は GLB に書き出してください"));
+    assert!(body.contains("単位 mm・Z が上"), "{body}");
+    assert!(body.contains("外形 "), "{body}");
+    // 検査は部品ごと。同じ描画の並びは1回だけなので、部品の数より多くはならない。
+    assert!(session.metrics.shell_inspections > 0);
+    assert!(session.metrics.stl_inspect.is_some() && session.metrics.stl_write.is_some());
+}
+
+// ---- 小窓「書き出し」
+
+struct Probe {
+    input: ExportPanelInput,
+    out: Vec<Command>,
+}
+
+fn harness(input: ExportPanelInput) -> Harness<'static, Probe> {
+    Harness::builder()
+        .with_size(egui::vec2(960.0, 600.0))
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .with_context_setup(|ctx| {
+            model_reviewer::fonts::install(ctx);
+            model_reviewer::theme::install(ctx);
+        })
+        .build_ui_state(
+            |ui, probe: &mut Probe| {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(egui::Id::NULL, WidgetFrame::default()));
+                let mut out = Vec::new();
+                export_panel::show(ui, &probe.input, &mut out);
+                // 画面と同じく、選んだものは次のフレームの入力に入る。
+                for command in &out {
+                    if let Command::SetExportChoice(choice) = command {
+                        probe.input.choice = *choice;
+                    }
+                }
+                probe.out.extend(out);
+            },
+            Probe {
+                input,
+                out: Vec::new(),
+            },
+        )
+}
+
+fn widget(harness: &Harness<'static, Probe>, name: &str) -> Option<egui::Rect> {
+    let frame = harness
+        .ctx
+        .data(|data| data.get_temp::<WidgetFrame>(egui::Id::NULL))
+        .unwrap_or_default();
+    frame
+        .entries()
+        .iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| egui::Rect::from_min_max(entry.min.into(), entry.max.into()))
+}
+
+fn click(harness: &mut Harness<'static, Probe>, name: &str) -> Vec<Command> {
+    harness.state_mut().out.clear();
+    let pos = widget(harness, name)
+        .unwrap_or_else(|| panic!("{name} が登録されていない"))
+        .center();
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.step();
+    harness.state().out.clone()
+}
+
+#[test]
+fn panel_buttons_push_commands() {
+    let mut harness = harness(ExportPanelInput {
+        choice: ExportChoice::default(),
+        picked: 0,
+    });
+    harness.run();
+    // はじめは GLB。STL の欄は出ない。
+    assert!(widget(&harness, export_panel::UNIT_MM).is_none());
+    assert_eq!(
+        click(&mut harness, export_panel::CHOOSE),
+        vec![Command::ExportGlbDialog]
+    );
+    assert_eq!(
+        click(&mut harness, export_panel::CLOSE),
+        vec![Command::CloseExportPanel]
+    );
+    let stl = ExportChoice {
+        format: ExportFormat::Stl,
+        stl: StlChoice::default(),
+    };
+    assert_eq!(
+        click(&mut harness, export_panel::FORMAT_STL),
+        vec![Command::SetExportChoice(stl)]
+    );
+    // STL にすると、単位・向き・範囲が出る。初期値は mm・Z・見えている全部。
+    for name in [
+        export_panel::UNIT_MM,
+        export_panel::UNIT_CM,
+        export_panel::UNIT_M,
+        export_panel::UP_Z,
+        export_panel::UP_Y,
+        export_panel::SCOPE_ALL,
+        export_panel::SCOPE_SELECTED,
+    ] {
+        assert!(widget(&harness, name).is_some(), "{name}");
+    }
+    assert_eq!(
+        click(&mut harness, export_panel::CHOOSE),
+        vec![Command::ExportStlDialog]
+    );
+    let mut expected = stl;
+    expected.stl.unit = UnitLabel::Cm;
+    assert_eq!(
+        click(&mut harness, export_panel::UNIT_CM),
+        vec![Command::SetExportChoice(expected)]
+    );
+    expected.stl.up = UpAxis::Y;
+    assert_eq!(
+        click(&mut harness, export_panel::UP_Y),
+        vec![Command::SetExportChoice(expected)]
+    );
+    // 何も選んでいなければ、「選んだ部品だけ」は押せない。
+    assert_eq!(click(&mut harness, export_panel::SCOPE_SELECTED), vec![]);
+    harness.state_mut().input.picked = 2;
+    harness.run();
+    expected.stl.selected_only = true;
+    assert_eq!(
+        click(&mut harness, export_panel::SCOPE_SELECTED),
+        vec![Command::SetExportChoice(expected)]
+    );
+    // 選択が無くなったら、実際に使う範囲は「見えている全部」に戻る。
+    assert!(!export_panel::effective_stl(expected.stl, 0).selected_only);
+    assert!(export_panel::effective_stl(expected.stl, 1).selected_only);
+}
+
+#[test]
+fn panel_opens_from_the_command_and_remembers_unit_and_up() {
+    let dir = scratch("panel");
+    let (mut session, _) = open_sample(&dir);
+    assert!(!session.export_panel);
+    session.apply(Command::OpenExportPanel);
+    assert!(session.export_panel);
+    assert_eq!(session.export_choice, ExportChoice::default());
+    let chosen = ExportChoice {
+        format: ExportFormat::Stl,
+        stl: StlChoice {
+            unit: UnitLabel::Cm,
+            up: UpAxis::Y,
+            selected_only: false,
+        },
+    };
+    session.apply(Command::SetExportChoice(chosen));
+    session.apply(Command::CloseExportPanel);
+    assert!(!session.export_panel);
+    // 開き直すと、形式は GLB に戻り、単位と向きは前のまま。
+    session.apply(Command::OpenExportPanel);
+    assert_eq!(session.export_choice.format, ExportFormat::Glb);
+    assert_eq!(session.export_choice.stl, chosen.stl);
+    // 書き始めると小窓は閉じる。書き出し中は開けない。
+    session.apply(Command::ExportStl {
+        path: dir.join("panel.stl"),
+        choice: chosen.stl,
+    });
+    assert!(!session.export_panel);
+    session.apply(Command::OpenExportPanel);
+    assert!(!session.export_panel);
+    pump_export(&mut session);
+    let copy = copy_of(&session);
+    assert_eq!((copy.unit, copy.up), (UnitLabel::Cm, UpAxis::Y));
+    // モデルが無ければ開かない。
+    let mut empty = Session::default();
+    empty.apply(Command::OpenExportPanel);
+    assert!(!empty.export_panel);
+}

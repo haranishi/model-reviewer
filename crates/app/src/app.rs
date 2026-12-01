@@ -235,6 +235,15 @@ impl FrameShortcuts {
                 None
             });
         }
+        if session.export_panel {
+            // 小窓「書き出し」。Enter は［保存先を選ぶ…］、Esc は閉じる。
+            let enter = presses.iter().any(|&(key, _)| key == egui::Key::Enter);
+            return Self::Exclusive(if escape {
+                Some(Command::CloseExportPanel)
+            } else {
+                enter.then(|| ui::export_panel::choose_command(session.export_choice.format))
+            });
+        }
         if help_open(ctx) {
             if escape {
                 ctx.data_mut(|data| data.insert_temp(egui::Id::unique(ui::ids::HELP_OPEN), false));
@@ -269,7 +278,11 @@ impl FrameShortcuts {
             Self::Keys { presses, deleted } => (presses, deleted),
         };
         for (key, modifiers) in presses {
-            if session.dialog.is_some() || session.keys.open || help_open(ctx) {
+            if session.dialog.is_some()
+                || session.export_panel
+                || session.keys.open
+                || help_open(ctx)
+            {
                 break;
             }
             if let Some(command) = pressed_command(ctx, session, key, modifiers) {
@@ -420,7 +433,7 @@ fn action_command(
         Action::FileSaveReview => (has_model && !exporting).then_some(Command::SaveReviewDialog),
         Action::FileLoadReview => (!exporting).then_some(Command::LoadReviewDialog),
         Action::FileExport => {
-            (has_model && !session.edits_locked()).then_some(Command::ExportGlbDialog)
+            (has_model && !session.edits_locked()).then_some(Command::OpenExportPanel)
         }
         Action::EditUndo => Some(Command::Undo),
         Action::EditRedo => Some(Command::Redo),
@@ -573,6 +586,7 @@ enum FileDialog {
     LoadReview,
     RelinkModel,
     ExportGlb,
+    ExportStl,
     PasteTexture,
 }
 
@@ -605,6 +619,9 @@ fn resolve_dialog(
                 && !crate::session::nothing_to_export(session) =>
         {
             FileDialog::ExportGlb
+        }
+        Command::ExportStlDialog if session.model.is_some() && !session.edits_locked() => {
+            FileDialog::ExportStl
         }
         _ => return Ok(None),
     };
@@ -650,8 +667,32 @@ impl FileDialog {
                 }
                 dialog.save_file().map(Command::ExportGlb)
             }
+            Self::ExportStl => {
+                let choice = ui::export_panel::effective_stl(
+                    session.export_choice.stl,
+                    session.picked_count(),
+                );
+                dialog
+                    .add_filter("STL", &["stl"])
+                    .set_file_name(stl_file_name(session))
+                    .save_file()
+                    .map(|path| Command::ExportStl { path, choice })
+            }
         }
     }
+}
+
+/// STL の写しの保存先の既定の名前。「<今の名前>.stl」（新規の文書は「無題.stl」）。
+/// 開いた STL と同じ名前になっても、そこへは書き出せない（保存先の確かめが断る）。
+pub fn stl_file_name(session: &Session) -> String {
+    let stem = session
+        .model_ref
+        .as_ref()
+        .and_then(|model| model.path.file_stem())
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "無題".to_owned());
+    format!("{stem}.stl")
 }
 
 /// 書き出しの保存先の既定の名前。STL を開いているときは「<元の名前>.glb」、新規の文書は
@@ -674,7 +715,8 @@ mod tests {
     use crate::loader::LoadPhase;
     use model_reviewer_core::scene::Model;
 
-    const FILE_DIALOG_COMMANDS: [(Command, FileDialog); 6] = [
+    const FILE_DIALOG_COMMANDS: [(Command, FileDialog); 7] = [
+        (Command::ExportStlDialog, FileDialog::ExportStl),
         (Command::OpenModelDialog, FileDialog::OpenModel),
         (Command::SaveReviewDialog, FileDialog::SaveReview),
         (Command::LoadReviewDialog, FileDialog::LoadReview),

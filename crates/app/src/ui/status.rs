@@ -146,10 +146,24 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                     .on_hover_text("選択中の部品");
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if session.stl_progress().is_some() {
+                    // STL の書き出しは途中でやめられる（保存先には何も残らない）。
+                    let response = ui.small_button("やめる");
+                    reg(ids::STATUS_EXPORT_CANCEL, &response);
+                    if response.clicked() {
+                        out.push(Command::CancelExport);
+                    }
+                }
                 show_middle(ui, session);
             });
         });
     });
+}
+
+/// STL の書き出しの進み具合（済んだ三角形の数 ÷ 全体）。
+pub fn stl_progress_label((done, total): (u64, u64)) -> String {
+    let percent = (done.min(total) * 100).checked_div(total).unwrap_or(0);
+    format!("STL を書き出し中 {percent}%")
 }
 
 fn show_middle(ui: &mut egui::Ui, session: &Session) {
@@ -157,6 +171,7 @@ fn show_middle(ui: &mut egui::Ui, session: &Session) {
         session
             .export_stage()
             .map(|stage| stage.label_ja().to_owned())
+            .or_else(|| session.stl_progress().map(stl_progress_label))
     });
     let (text, color) = if let Some(label) = phase {
         let reason = session

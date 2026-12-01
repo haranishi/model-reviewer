@@ -32,6 +32,7 @@ use crate::loader;
 use crate::metrics;
 
 pub(crate) mod protection;
+pub mod stl;
 use protection::{FileHistory, FileStamp};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -288,7 +289,7 @@ fn run_export(
     wake: &Option<egui::Context>,
 ) -> Result<ExportDone, ExportFailure> {
     let destination = resolve_destination(&request.target)?;
-    check_destination(&request, &destination, history)?;
+    check_destination(&request.forbidden, &request.target, &destination, history)?;
     if destination.is_dir() {
         return Err(ExportFailure::Io("保存先がフォルダです".to_owned()));
     }
@@ -382,7 +383,7 @@ fn run_export(
         .map_err(ExportFailure::Export)?;
     // 名前を付け替える直前にも、開いたファイルと重なっていないことを確かめる。
     let stamp = FileStamp::read(&temp.path);
-    check_destination(&request, &destination, history)?;
+    check_destination(&request.forbidden, &request.target, &destination, history)?;
     temp.replace(&destination).map_err(|err| {
         ExportFailure::Io(format!(
             "保存先へ置き換えられませんでした（{}）",
@@ -430,15 +431,17 @@ fn synthesize_from_stl(
     synthesize_base(&model).map_err(ExportFailure::Export)
 }
 
+/// 保存先が、開いたファイル（パス・リンク）や、内容が開いたモデル・貼った画像と同じファイルでないこと。
+/// GLB と STL の書き出しが同じ関数を通す。
 fn check_destination(
-    request: &ExportRequest,
+    forbidden: &[PathBuf],
+    target: &Path,
     destination: &Path,
     history: &FileHistory,
 ) -> Result<(), ExportFailure> {
-    if request
-        .forbidden
+    if forbidden
         .iter()
-        .any(|opened| same_file(opened, &request.target) || same_file(opened, destination))
+        .any(|opened| same_file(opened, target) || same_file(opened, destination))
     {
         return Err(ExportFailure::SameAsOpened);
     }

@@ -56,6 +56,13 @@ pub struct Metrics {
     pub export_verify: Option<Duration>,
     /// 直近のGLB書き出し中に観測した常駐メモリの最大。
     pub export_peak_mem: Option<u64>,
+    /// 直近の STL の書き出し。調べる時間、書く時間、その間に増えた常駐メモリ。
+    pub stl_inspect: Option<Duration>,
+    pub stl_write: Option<Duration>,
+    pub stl_mem_growth: Option<u64>,
+    /// STL の書き出しを始めた回数と、閉じた形の検査を行った回数（使わなければ 0 のまま）。
+    pub stl_exports: u64,
+    pub shell_inspections: u64,
     /// 直近の吸着の探索（クリックとポインタの移動。当たり判定を含む）。
     pub snap_last: Option<Duration>,
     /// この作業の間の吸着の探索の最大。
@@ -232,6 +239,9 @@ pub fn report_value(metrics: &Metrics) -> serde_json::Value {
         "export_write_ms": slot(metrics.export_write.map(ms), "直近の書き出しの書き込み時間"),
         "export_verify_ms": slot(metrics.export_verify.map(ms), "直近の書き出しの確かめ時間"),
         "export_peak_mem": slot(metrics.export_peak_mem.map(|bytes| serde_json::json!(bytes)), "直近の書き出し中に観測した physical_mem の最大"),
+        "stl_inspect_ms": slot(metrics.stl_inspect.map(ms), "直近の STL の書き出しで、数えて閉じた形かを調べた時間"),
+        "stl_write_ms": slot(metrics.stl_write.map(ms), "直近の STL の書き出しで、一時ファイルへ書いた時間"),
+        "stl_mem_growth": slot(metrics.stl_mem_growth.map(|bytes| serde_json::json!(bytes)), "直近の STL の書き出しの間に増えた physical_mem"),
         "snap_ms": slot(metrics.snap_last.map(ms), "直近の吸着の探索（当たり判定を含む）"),
         "snap_max_ms": slot(metrics.snap_max.map(ms), "この作業の間の吸着の探索の最大"),
         "gpu_ms": slot(None, "初版では計らない"),

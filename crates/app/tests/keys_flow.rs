@@ -605,7 +605,7 @@ fn default_keymap_dispatches_like_before() {
         (Key::O, CMD, open, vec![Command::OpenModelDialog]),
         (Key::S, CMD, open, vec![Command::SaveReviewDialog]),
         (Key::S, CMD, empty, vec![]),
-        (Key::E, CMD, open, vec![Command::ExportGlbDialog]),
+        (Key::E, CMD, open, vec![Command::OpenExportPanel]),
         (Key::E, CMD, empty, vec![]),
         // 表に無いキー。
         (Key::T, NONE, open, vec![]),

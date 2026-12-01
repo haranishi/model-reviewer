@@ -614,6 +614,64 @@ fn the_shape_check_shows_progress_and_can_be_cancelled() {
     assert!(!has_tmp_files(&dir));
 }
 
+/// 小さな部品が並ぶモデルでも、検査の進み具合は部品をまたいで進む（直す前は、部品ごとに数え
+/// 直すので、200 面の部品が何個あっても 0% のまま書き込みへ移った）。
+#[test]
+fn the_shape_check_counts_progress_across_small_parts() {
+    let dir = scratch("inspect-many-parts");
+    let source = dir.join("many.glb");
+    // 200 面の部品が 400 個（8 万枚）。知らせる間隔（65,536 枚）を、部品の切れ目で1回またぐ。
+    std::fs::write(
+        &source,
+        model_reviewer_testdata::stress_glb(400, 200).unwrap(),
+    )
+    .unwrap();
+    let mut session = Session::default();
+    session.apply(Command::OpenModel(source));
+    pump_load(&mut session);
+    assert!(session.model.is_some(), "{}", session.status_text);
+    let (entered, release) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (seen, gate) = (Arc::clone(&entered), Arc::clone(&release));
+    session.set_export_hooks(ExportHooks {
+        inspecting: Some(Arc::new(move || {
+            seen.store(true, Ordering::Release);
+            while !gate.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        })),
+        ..ExportHooks::default()
+    });
+    let out = dir.join("out.stl");
+    session.apply(Command::ExportStl {
+        path: out.clone(),
+        choice: MM_Z,
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !entered.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "検査の進み具合が一度も届かない");
+        let _ = session.poll_exporter();
+        thread::sleep(Duration::from_millis(1));
+    }
+    let _ = session.poll_exporter();
+    let progress = session.stl_progress().unwrap();
+    assert!(progress.inspecting, "{progress:?}");
+    assert_eq!(progress.total, 80_000);
+    assert!(
+        progress.done >= 65_536 && progress.done < progress.total,
+        "{progress:?}"
+    );
+    release.store(true, Ordering::Release);
+    pump_export(&mut session);
+    assert!(out.is_file(), "{}", session.status_text);
+    // 並んだ同じ形状は、直前の結果を使い回す（調べた回数は部品の数より少ない）。
+    assert!(session.metrics.shell_inspections < 400);
+    // 形状は開いた格子なので、どの部品も閉じていない（使い回した部品も数える）。
+    assert_eq!(copy_of(&session).open_parts, 400);
+}
+
 // ---- 小窓「書き出し」
 
 struct Probe {

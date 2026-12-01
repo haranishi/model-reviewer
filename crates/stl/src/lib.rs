@@ -23,7 +23,8 @@ use model_reviewer_core::units::{UnitLabel, UpAxis};
 pub use detect::detect;
 pub use error::{StlError, StlWriteError};
 pub use write::{
-    StlPart, StlWriteOptions, StlWritten, file_len, header, inspect_part, survey, write_stl,
+    ShellCache, StlPart, StlWriteOptions, StlWritten, Surveyed, file_len, header, inspect_part,
+    inspect_part_cached, survey, survey_with, write_stl, write_surveyed,
 };
 
 /// STL の種類。

@@ -500,6 +500,77 @@ fn progress_counts_source_triangles_and_can_cancel() {
     assert_eq!(calls, 1);
 }
 
+/// 直前の部品の結果を使い回すのは、丸めた後の頂点の全部が厳密に同じ変位にあるときだけ。
+/// 使い回しても使い回さなくても、結果は部品ごとに調べたときと同じ。
+#[test]
+fn a_cached_inspection_is_reused_only_for_an_exact_shift() {
+    use model_reviewer_core::solid::{DEFAULT_BUDGET, Inspector, ShellReport};
+    use model_reviewer_stl::{ShellCache, inspect_part, inspect_part_cached};
+
+    let cube = shapes::build(ShapeKind::Cube, 1.0);
+    let other = shapes::build(ShapeKind::Cube, 1.0);
+    let option = options(UnitLabel::Mm, UpAxis::Z);
+    // 部品の列を、控えつきと控えなしで調べる。返すのは、控えつきの結果と、使い回した回数。
+    let run = |parts: &[StlPart<'_>], limit: usize| -> (Vec<ShellReport>, u64) {
+        let mut inspector = Inspector::new(DEFAULT_BUDGET);
+        let mut cache = ShellCache::new(limit);
+        let cached: Vec<ShellReport> = parts
+            .iter()
+            .map(|part| {
+                inspect_part_cached(part, &option, &mut inspector, &mut cache, &mut |_, _| true)
+                    .unwrap()
+            })
+            .collect();
+        let plain: Vec<ShellReport> = parts
+            .iter()
+            .map(|part| inspect_part(part, &option, &mut inspector, &mut |_, _| true).unwrap())
+            .collect();
+        assert_eq!(cached, plain);
+        (cached, cache.reused())
+    };
+    let at = |world: Affine3A| StlPart {
+        world,
+        prims: vec![&cube],
+    };
+    let shifted = |x: f32| at(Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)));
+
+    // 同じ形状を 1 m ずつ並べる（5,000〜8,000 mm は同じ刻みの中）。2個目からは使い回す。
+    let (reports, reused) = run(&[shifted(5.5), shifted(6.5), shifted(7.0)], 1 << 16);
+    assert_eq!(reused, 2);
+    assert!(reports.iter().all(ShellReport::is_closed));
+
+    // 遠い位置では、丸めで頂点が重なって面がつぶれる。変位がそろわないので使い回さない。
+    let thin = |y: f32| {
+        at(Affine3A::from_scale_rotation_translation(
+            Vec3::new(1.0, 1.0e-9, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, y, 0.0),
+        ))
+    };
+    let (reports, reused) = run(&[thin(0.0), thin(4.0e6)], 1 << 16);
+    assert_eq!(reused, 0);
+    assert_ne!(reports[0], reports[1]);
+
+    // 鏡写しは、頂点の集まりが同じ場所に重なっても（原点を中心にした箱）、頂点ごとの変位が違う。
+    let mirror = at(Affine3A::from_scale(Vec3::new(-1.0, 1.0, 1.0)));
+    let (_, reused) = run(&[at(Affine3A::IDENTITY), mirror], 1 << 16);
+    assert_eq!(reused, 0);
+
+    // 書く面が変わる置き方（1軸をつぶす）、中身が同じでも別の形状、頂点の数が上限を超える部品。
+    let squashed = at(Affine3A::from_scale(Vec3::new(1.0, 0.0, 1.0)));
+    let (reports, reused) = run(&[at(Affine3A::IDENTITY), squashed], 1 << 16);
+    assert_eq!(reused, 0);
+    assert!(reports[0].is_closed() && !reports[1].is_closed());
+    let twin = StlPart {
+        world: Affine3A::IDENTITY,
+        prims: vec![&other],
+    };
+    assert_eq!(run(&[at(Affine3A::IDENTITY), twin], 1 << 16).1, 0);
+    assert_eq!(run(&[shifted(5.5), shifted(6.5)], 4).1, 0);
+    // 同じ部品をもう一度（変位 0）は、使い回す。
+    assert_eq!(run(&[shifted(5.5), shifted(5.5)], 1 << 16).1, 1);
+}
+
 #[test]
 fn inspection_follows_the_written_coordinates() {
     use model_reviewer_core::solid::{DEFAULT_BUDGET, Inspector};

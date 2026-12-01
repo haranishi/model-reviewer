@@ -98,8 +98,22 @@ fn to_file(world: &Affine3A, options: &StlWriteOptions) -> DAffine3 {
 /// 書く前の確かめ。形状の外形の8つの角を書く座標に直し、有限で、読み込みの上限に収まることを見る
 /// （頂点は外形の中にあるので、角が収まれば全部が収まる）。返すのは、元の三角形の数。
 pub fn survey(parts: &[StlPart<'_>], options: &StlWriteOptions) -> Result<u64, StlWriteError> {
+    survey_inner(parts, options, &mut || true)
+}
+
+/// 頂点を読む確かめで、何点ごとに「やめる」を聞くか。
+const SURVEY_ASK_EVERY: usize = 1 << 16;
+
+fn survey_inner(
+    parts: &[StlPart<'_>],
+    options: &StlWriteOptions,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<u64, StlWriteError> {
     let mut triangles = 0u64;
-    for part in parts {
+    for (index, part) in parts.iter().enumerate() {
+        if index % 4096 == 0 && !keep_going() {
+            return Err(StlWriteError::Cancelled);
+        }
         let matrix = to_file(&part.world, options);
         if !matrix.is_finite() {
             return Err(StlWriteError::CoordOutOfRange);
@@ -127,8 +141,15 @@ pub fn survey(parts: &[StlPart<'_>], options: &StlWriteOptions) -> Result<u64, S
             // 回した箱の角は、どの頂点よりも外へ出ることがある。角が越えたときだけ、本当の
             // 頂点を確かめる（ふつうは角で済むので、頂点の数に比例する時間は掛からない）。
             // 見るのは面が使う頂点だけ（描画に使わない頂点は、書かないので確かめない）。
-            if !corners_fit && !prim.used_positions().all(|p| fits(double(p))) {
-                return Err(StlWriteError::CoordOutOfRange);
+            if !corners_fit {
+                for (count, position) in prim.used_positions().enumerate() {
+                    if count % SURVEY_ASK_EVERY == 0 && !keep_going() {
+                        return Err(StlWriteError::Cancelled);
+                    }
+                    if !fits(double(position)) {
+                        return Err(StlWriteError::CoordOutOfRange);
+                    }
+                }
             }
         }
     }
@@ -237,6 +258,146 @@ pub fn inspect_part(
     inspector.inspect(triangles, &visit, keep_going)
 }
 
+/// 直前に調べた部品の控え。同じ形状を平行に並べたモデル（部品10万個の見本）で、辺と面の照合を
+/// 部品ごとに繰り返さないために使う。
+///
+/// 使い回すのは、次の全部が成り立つときだけ。
+/// - 形状の並びが同じ（同じ `Primitive` を、同じ順で）。鏡写しかどうかも同じ。
+/// - 丸めた後の頂点の全部が、直前の部品の対応する頂点から、厳密に同じ変位だけずれている
+///   （引き算に丸めが入らないことも確かめる）。
+///
+/// このとき、頂点どうしの「同じ場所か」と、辺・面の差（倍精度）がどれも直前の部品と等しいので、
+/// 書く面・合わない辺・重なった面・体積が同じになる。遠い位置で頂点が重なる・面がつぶれる
+/// 入力は、変位がそろわないので使い回さない。覚える頂点の数には上限がある。
+pub struct ShellCache<'a> {
+    prims: Vec<&'a Primitive>,
+    mirrored: bool,
+    points: Vec<Vec3>,
+    spare: Vec<Vec3>,
+    report: Option<ShellReport>,
+    limit: usize,
+    reused: u64,
+}
+
+impl ShellCache<'_> {
+    /// 覚える頂点の数の上限の既定（1点 12 バイト。控えを2つ持つので、約 1.5 MiB）。
+    pub const DEFAULT_VERTICES: usize = 1 << 16;
+
+    /// `limit` は、覚える頂点の数の上限。これより頂点の多い部品は、毎回調べる。
+    pub fn new(limit: usize) -> Self {
+        Self {
+            prims: Vec::new(),
+            mirrored: false,
+            points: Vec::new(),
+            spare: Vec::new(),
+            report: None,
+            limit,
+            reused: 0,
+        }
+    }
+
+    /// 結果を使い回した回数。
+    pub fn reused(&self) -> u64 {
+        self.reused
+    }
+}
+
+/// `now` の全部の点が、`prev` の対応する点から厳密に同じ変位にあるか。引き算は倍精度で行い、
+/// 丸めが入った（誤差の項が 0 でない）ときは「違う」とする。
+fn same_shift(prev: &[Vec3], now: &[Vec3]) -> bool {
+    if prev.len() != now.len() {
+        return false;
+    }
+    let mut shift: Option<[f64; 3]> = None;
+    for (p, q) in prev.iter().zip(now) {
+        let mut own = [0.0f64; 3];
+        for axis in 0..3 {
+            let (a, b) = (f64::from(q[axis]), -f64::from(p[axis]));
+            // 誤差の出ない和（TwoSum）。`err` が 0 なら `sum` は正確な差。
+            let sum = a + b;
+            let bb = sum - a;
+            let err = (a - (sum - bb)) + (b - bb);
+            if !sum.is_finite() || err != 0.0 {
+                return false;
+            }
+            own[axis] = sum;
+        }
+        match shift {
+            None => shift = Some(own),
+            Some(first) if first == own => {}
+            Some(_) => return false,
+        }
+    }
+    true
+}
+
+/// `inspect_part` と同じ結果を返す。直前の部品と、形状の並びが同じで、丸めた後の頂点が厳密に
+/// 同じ変位にあるときは、調べ直さずに直前の結果を返す（`ShellCache` の説明のとおり）。
+pub fn inspect_part_cached<'a>(
+    part: &StlPart<'a>,
+    options: &StlWriteOptions,
+    inspector: &mut Inspector,
+    cache: &mut ShellCache<'a>,
+    keep_going: &mut dyn FnMut(u64, u64) -> bool,
+) -> Option<ShellReport> {
+    let vertices: usize = part.prims.iter().map(|prim| prim.vertices.len()).sum();
+    if vertices > cache.limit {
+        cache.report = None;
+        return inspect_part(part, options, inspector, keep_going);
+    }
+    let map = PartMap::new(part, options);
+    // 書くときと同じ計算（倍精度で移し、最後に1回だけ丸める）で、全部の頂点を移す。
+    let mut points = std::mem::take(&mut cache.spare);
+    points.clear();
+    points.reserve(vertices);
+    for prim in &part.prims {
+        points.extend(
+            prim.vertices
+                .iter()
+                .map(|v| map.matrix.transform_point3(double(v.position)).as_vec3()),
+        );
+    }
+    let same_shape = cache.report.is_some()
+        && cache.mirrored == map.mirrored
+        && cache.prims.len() == part.prims.len()
+        && cache
+            .prims
+            .iter()
+            .zip(&part.prims)
+            .all(|(a, b)| std::ptr::eq(*a, *b));
+    let hit = same_shape && same_shift(&cache.points, &points);
+    let report = if hit {
+        cache.reused += 1;
+        cache.report
+    } else {
+        inspect_part(part, options, inspector, keep_going)
+    };
+    // 次の部品は、この部品と比べる（並んだ部品は、隣どうしで丸め方がそろいやすい）。
+    cache.spare = std::mem::replace(&mut cache.points, points);
+    if !hit {
+        cache.prims.clear();
+        cache.prims.extend(part.prims.iter().copied());
+        cache.mirrored = map.mirrored;
+        cache.report = report;
+    }
+    report
+}
+
+/// `survey` を済ませた印。`write_surveyed` が、同じ確かめをもう一度しないために受け取る。
+#[derive(Clone, Copy, Debug)]
+pub struct Surveyed(());
+
+/// `survey` と同じ確かめ。部品ごとに `keep_going` を呼び、偽が返ったらやめる（`Cancelled`）。
+/// 返すのは、元の三角形の数と、確かめを済ませた印。
+pub fn survey_with(
+    parts: &[StlPart<'_>],
+    options: &StlWriteOptions,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<(u64, Surveyed), StlWriteError> {
+    let triangles = survey_inner(parts, options, keep_going)?;
+    Ok((triangles, Surveyed(())))
+}
+
 /// `parts` の三角形を、部品の順・描画の順・三角形の順に書く。`progress` には済んだ元の三角形の数を
 /// 渡し、偽が返ったらやめる（`Cancelled`）。書いた三角形が無ければ `NoTriangles`。
 /// 途中で誤りになったときの `out` の中身は決めない（呼ぶ側が一時ファイルを捨てる）。
@@ -247,6 +408,18 @@ pub fn write_stl<W: Write + Seek>(
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<StlWritten, StlWriteError> {
     survey(parts, options)?;
+    write_surveyed(out, parts, options, Surveyed(()), progress)
+}
+
+/// `write_stl` から、書く前の確かめを抜いたもの。同じ `parts` と `options` で `survey_with` を
+/// 済ませた呼び出し側が使う（頂点を読む確かめを2回しない）。
+pub fn write_surveyed<W: Write + Seek>(
+    out: &mut W,
+    parts: &[StlPart<'_>],
+    options: &StlWriteOptions,
+    _surveyed: Surveyed,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<StlWritten, StlWriteError> {
     let start = out.stream_position()?;
     out.write_all(&header(options))?;
     out.write_all(&0u32.to_le_bytes())?;

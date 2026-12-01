@@ -22,8 +22,12 @@ use glam::Affine3A;
 use model_reviewer_core::scene::{Model, Primitive};
 use model_reviewer_core::solid::{self, Inspector, ShellReport};
 use model_reviewer_stl::{
-    StlPart, StlWriteError, StlWriteOptions, StlWritten, file_len, inspect_part, survey,
+    ShellCache, StlPart, StlWriteError, StlWriteOptions, StlWritten, file_len,
+    inspect_part_cached, survey_with,
 };
+
+/// 検査の進み具合を、部品の切れ目で知らせる間隔（三角形の数）。
+const INSPECT_TELL_EVERY: u64 = 1 << 16;
 
 use super::protection::FileHistory;
 use super::{ExportFailure, ExportHooks, call_hook, check_destination, create_temp, panic_text};
@@ -85,7 +89,7 @@ pub struct StlDone {
     pub path: PathBuf,
     pub written: StlWritten,
     pub shells: Shells,
-    /// 閉じた形の検査を行った回数（部品ごとに1回）。
+    /// 閉じた形の検査を行った回数（部品ごとに1回。直前の部品の結果を使い回した分は入れない）。
     pub inspections: u64,
     pub inspect_time: Duration,
     pub write_time: Duration,
@@ -287,15 +291,28 @@ fn run(
                 .collect(),
         })
         .collect();
-    let total = survey(&parts, &request.options)?;
+    // 座標の確かめは、箱の角が上限を越えた形状だけ頂点を読む。その間も「やめる」を聞く。
+    // 済ませた印を書く段へ渡し、同じ確かめをもう一度しない。
+    let (total, surveyed) = match survey_with(&parts, &request.options, &mut || {
+        !cancel.load(Ordering::Relaxed)
+    }) {
+        Err(StlWriteError::Cancelled) => return Err(End::Cancelled),
+        other => other?,
+    };
     if total == 0 {
         return Err(StlWriteError::NoTriangles.into());
     }
     // 部品ごとに、書く座標で調べる（丸めた後の座標と、書かない面を反映する）。控えは使い回す。
+    // 直前の部品と同じ形状で、丸めた後の頂点が厳密に同じ変位にあるときは、結果も使い回す。
     send(tx, wake, StlEvent::Inspecting { done: 0, total });
     let mut inspector = Inspector::new(solid::DEFAULT_BUDGET);
+    let mut cache = ShellCache::new(ShellCache::DEFAULT_VERTICES);
     let mut shells = Shells::default();
+    // 進み具合は部品をまたいで数える。`shown` は知らせた最大値（組を増やしてやり直すと、部品の
+    // 中の見込みが増えて値が下がるので、下がった値は知らせない）。
     let mut before = 0u64;
+    let mut shown = 0u64;
+    let mut told = 0u64;
     for part in &parts {
         if cancel.load(Ordering::Relaxed) {
             return Err(End::Cancelled);
@@ -310,18 +327,33 @@ fn run(
             // この部品の中の進み（延べの数 ÷ 見込み）を、三角形の数に直して知らせる。
             let within = (u128::from(own) * u128::from(visited.min(expected))
                 / u128::from(expected.max(1))) as u64;
-            let done = before + within;
-            send(tx, wake, StlEvent::Inspecting { done, total });
+            shown = shown.max(before + within);
+            send(tx, wake, StlEvent::Inspecting { done: shown, total });
             call_hook(&hooks.inspecting);
             !cancel.load(Ordering::Relaxed)
         };
-        let Some(report) = inspect_part(part, &request.options, &mut inspector, &mut tick) else {
+        let Some(report) = inspect_part_cached(
+            part,
+            &request.options,
+            &mut inspector,
+            &mut cache,
+            &mut tick,
+        ) else {
             return Err(End::Cancelled);
         };
         shells.add(&report);
         before += own;
+        shown = shown.max(before);
+        // 小さな部品が並ぶと、部品の中の知らせは一度も出ない。部品の切れ目でも知らせる。
+        if shown - told >= INSPECT_TELL_EVERY {
+            told = shown;
+            sample(&mut peak_mem);
+            send(tx, wake, StlEvent::Inspecting { done: shown, total });
+            call_hook(&hooks.inspecting);
+        }
     }
-    let inspections = parts.len() as u64;
+    // 実際に調べた回数（直前の結果を使い回した部品は数えない）。
+    let inspections = parts.len() as u64 - cache.reused();
     // 検査の控えを持っている間の量も、増え方に入れる。
     sample(&mut peak_mem);
     drop(inspector);
@@ -337,12 +369,17 @@ fn run(
     let (file, temp) =
         create_temp(&destination).map_err(|detail| End::Failed(StlFailure::Io(detail)))?;
     let mut writer = BufWriter::new(file);
-    let written =
-        model_reviewer_stl::write_stl(&mut writer, &parts, &request.options, &mut |done| {
+    let written = model_reviewer_stl::write_surveyed(
+        &mut writer,
+        &parts,
+        &request.options,
+        surveyed,
+        &mut |done| {
             sample(&mut peak_mem);
             send(tx, wake, StlEvent::Progress { done, total });
             !cancel.load(Ordering::Relaxed)
-        })?;
+        },
+    )?;
     let file = writer
         .into_inner()
         .map_err(|err| End::Failed(StlFailure::Io(format!("書き込めません（{}）", err.error()))))?;

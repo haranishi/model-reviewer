@@ -110,7 +110,11 @@ pub fn survey(parts: &[StlPart<'_>], options: &StlWriteOptions) -> Result<u64, S
             if bounds.is_empty() {
                 continue;
             }
-            for corner in 0..8u8 {
+            let fits = |point: DVec3| {
+                let point = matrix.transform_point3(point);
+                point.is_finite() && point.abs().max_element() <= f64::from(COORD_LIMIT)
+            };
+            let corners_fit = (0..8u8).all(|corner| {
                 let pick = |bit: u8, axis: usize| {
                     f64::from(if corner & bit == 0 {
                         bounds.min[axis]
@@ -118,18 +122,24 @@ pub fn survey(parts: &[StlPart<'_>], options: &StlWriteOptions) -> Result<u64, S
                         bounds.max[axis]
                     })
                 };
-                let point = matrix.transform_point3(DVec3::new(pick(1, 0), pick(2, 1), pick(4, 2)));
-                if !point.is_finite() || point.abs().max_element() > f64::from(COORD_LIMIT) {
-                    return Err(StlWriteError::CoordOutOfRange);
-                }
+                fits(DVec3::new(pick(1, 0), pick(2, 1), pick(4, 2)))
+            });
+            // 回した箱の角は、どの頂点よりも外へ出ることがある。角が越えたときだけ、本当の
+            // 頂点を確かめる（ふつうは角で済むので、頂点の数に比例する時間は掛からない）。
+            if !corners_fit && !prim.vertices.iter().all(|v| fits(double(v.position))) {
+                return Err(StlWriteError::CoordOutOfRange);
             }
         }
     }
-    if triangles > u64::from(u32::MAX) {
+    if triangles > MAX_TRIANGLES {
         return Err(StlWriteError::TooManyTriangles);
     }
     Ok(triangles)
 }
+
+/// 1つのファイルに書く三角形の数の上限。読み込みは、頂点の番号（三角形の数 × 3）が 32 ビットに
+/// 収まるファイルだけを開くので、書く側も同じ所で断る。
+pub const MAX_TRIANGLES: u64 = (u32::MAX / 3) as u64;
 
 fn double(p: [f32; 3]) -> DVec3 {
     DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
@@ -264,7 +274,7 @@ pub fn write_stl<W: Write + Seek>(
                     }
                     Face::OutOfRange => return Err(StlWriteError::CoordOutOfRange),
                 };
-                if written == u64::from(u32::MAX) {
+                if written == MAX_TRIANGLES {
                     return Err(StlWriteError::TooManyTriangles);
                 }
                 for value in normal.as_vec3().to_array() {

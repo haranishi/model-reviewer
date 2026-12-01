@@ -350,6 +350,62 @@ fn header_has_no_solid_prefix() {
     }
 }
 
+/// 外形の箱の角が上限を越えても、本当の頂点が収まれば書ける。面の数の上限は、読み込みと同じ。
+#[test]
+fn limits_follow_the_real_vertices_and_the_reader() {
+    use model_reviewer_core::math::Aabb;
+
+    let leg = 9.0e14;
+    let mut tri = shapes::build(ShapeKind::Cube, 1.0);
+    tri.vertices.truncate(3);
+    for (vertex, at) in
+        tri.vertices
+            .iter_mut()
+            .zip([[0.0, 0.0, 0.0], [leg, 0.0, 0.0], [0.0, leg, 0.0]])
+    {
+        vertex.position = at;
+    }
+    tri.indices = vec![0, 1, 2];
+    tri.local_aabb = Aabb {
+        min: Vec3::ZERO,
+        max: Vec3::new(leg, leg, 0.0),
+    };
+    // Z 軸の回りに 45° 回すと、箱の角 (leg, leg) は 1.27e18 mm へ行くが、頂点は 6.4e17 mm まで。
+    let parts = [StlPart {
+        world: Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_4),
+        prims: vec![&tri],
+    }];
+    let option = options(UnitLabel::Mm, UpAxis::Z);
+    assert_eq!(survey(&parts, &option).ok(), Some(1));
+    let (bytes, _) = write(&parts, &option).unwrap();
+    assert_eq!(file_triangles(&bytes).len(), 1);
+    assert_eq!(
+        reopen(&bytes, UnitLabel::Mm, UpAxis::Z)
+            .stats
+            .unique_triangles,
+        1
+    );
+
+    // 読み込みは、面の数 × 3 が 32 ビットに収まるファイルだけを開く。書く側も同じ所で断る。
+    let mut many = shapes::build(ShapeKind::Cube, 1.0);
+    many.indices = vec![0; 3 * 1_000_000];
+    many.local_aabb = Aabb::empty();
+    let limit = (u32::MAX / 3) as usize;
+    let fits = [StlPart {
+        world: Affine3A::IDENTITY,
+        prims: vec![&many; limit / 1_000_000],
+    }];
+    assert!(survey(&fits, &option).is_ok());
+    let over = [StlPart {
+        world: Affine3A::IDENTITY,
+        prims: vec![&many; limit / 1_000_000 + 1],
+    }];
+    assert!(matches!(
+        survey(&over, &option),
+        Err(StlWriteError::TooManyTriangles)
+    ));
+}
+
 #[test]
 fn refusals_write_nothing_useful_and_say_why() {
     let cube = shapes::build(ShapeKind::Cube, 1.0);

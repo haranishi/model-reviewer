@@ -63,7 +63,7 @@ impl StlWriteError {
             Self::Io(err) => format!("STL を書けませんでした（{}）", err.kind()),
             Self::NoTriangles => "面積のある三角形が無いため、STL を書けません".to_owned(),
             Self::TooManyTriangles => {
-                "三角形が多すぎて、STL に書けません（約 42 億枚まで）".to_owned()
+                "三角形が多すぎて、STL に書けません（約 14 億枚まで）".to_owned()
             }
             Self::CoordOutOfRange => {
                 "座標が大きすぎるか数として表せないため、STL に書けません".to_owned()

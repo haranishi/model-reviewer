@@ -234,6 +234,20 @@ fn fixed_parents_lists_skins_joints_and_animation_targets() {
     assert!(small.source.fixed_parents.is_sorted());
 }
 
+/// カメラ・メッシュ（線だけでも）・スキン・拡張・`extras` を持つノードを覚える。空のまとめ役と
+/// 見分けて、「ばらす」で取り除かないために使う。
+#[test]
+fn payload_nodes_lists_nodes_that_carry_data() {
+    use model_reviewer_testdata::rich::{ARM, BODY, HAND, JOINT, ORPHAN, ROOT, SKEWED, SKINNED};
+    let model = load_glb(&model_reviewer_testdata::rich_glb()).expect("rich");
+    // ROOT は名前・位置・子だけ。JOINT はカメラだけを持つ（描く形は無い）。
+    assert_eq!(
+        model.source.payload_nodes,
+        vec![BODY, ARM, HAND, SKINNED, JOINT, SKEWED, ORPHAN]
+    );
+    assert!(!model.source.payload_nodes.contains(&ROOT));
+}
+
 #[test]
 fn animation_skin_and_morph_stay_in_the_bind_pose() {
     let model = load_glb(&inputs::animation_skin_morph()).expect("static");

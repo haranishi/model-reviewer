@@ -37,6 +37,8 @@ pub enum Refusal {
     HasShape { name: Arc<str> },
     /// ばらす対象に子が無い。
     NoChildren { name: Arc<str> },
+    /// ばらす対象が、描く形のほかのデータ（カメラ・線や点のメッシュ・拡張・`extras`）を持つ。
+    HasData { name: Arc<str> },
 }
 
 impl Refusal {
@@ -62,6 +64,9 @@ impl Refusal {
             Self::NoChildren { name } => {
                 format!("「{name}」には中の部品が無いので、ばらせません")
             }
+            Self::HasData { name } => {
+                format!("「{name}」は、カメラや線などのデータを持つ部品なので、ばらせません")
+            }
         }
     }
 }
@@ -69,8 +74,18 @@ impl Refusal {
 /// 部品が「親を替えられないノード」か。開いたファイルの番号で調べる。複製は、元の部品の番号を
 /// 引き継いで調べる。
 pub fn is_fixed(doc: &Document, node: &DocNode) -> bool {
-    let fixed = &doc.base().source.fixed_parents;
-    if fixed.is_empty() {
+    listed(doc, node, &doc.base().source.fixed_parents)
+}
+
+/// 部品が、描く形のほかのデータ（カメラ・線や点のメッシュ・拡張・`extras`）を持つか。複製は、
+/// 元のノードの中身を写して書き出すので、元の部品の番号で調べる。
+pub fn has_data(doc: &Document, node: &DocNode) -> bool {
+    listed(doc, node, &doc.base().source.payload_nodes)
+}
+
+/// 部品の、開いたファイルでの番号（複製は元の部品の番号）が `files`（昇順）にあるか。
+fn listed(doc: &Document, node: &DocNode, files: &[u32]) -> bool {
+    if files.is_empty() {
         return false;
     }
     let opened = node
@@ -80,7 +95,7 @@ pub fn is_fixed(doc: &Document, node: &DocNode) -> bool {
     [opened, node.template]
         .into_iter()
         .flatten()
-        .any(|file| fixed.binary_search(&file).is_ok())
+        .any(|file| files.binary_search(&file).is_ok())
 }
 
 /// 構造を変える操作（足す・消す・移す）が、開いたシーンのほかのシーンも使う部品の、子の並びを
@@ -226,6 +241,12 @@ pub fn out_of_group(doc: &Document, group: NodeId) -> Result<Vec<Moved>, Refusal
             name: Arc::clone(&node.name),
         });
     }
+    // 描く形が無くても、カメラや線のメッシュを持つノードは空のまとめ役ではない。
+    if has_data(doc, node) {
+        return Err(Refusal::HasData {
+            name: Arc::clone(&node.name),
+        });
+    }
     if is_fixed(doc, node) {
         return Err(Refusal::FixedParent {
             name: Arc::clone(&node.name),
@@ -339,7 +360,11 @@ mod tests {
     }
 
     /// 親の番号と `local` の並びから文書を作る（行きがけ順で渡す）。形状を持つのは `shaped`。
-    fn doc_of(parts: &[(&str, Option<u32>, Affine3A)], shaped: &[u32], fixed: &[u32]) -> Document {
+    fn doc_of(
+        parts: &[(&str, Option<u32>, Affine3A)],
+        shaped: &[u32],
+        source: SourceFacts,
+    ) -> Document {
         let mut nodes: Vec<Node> = Vec::new();
         let mut draws = Vec::new();
         for (index, (name, parent, local)) in parts.iter().enumerate() {
@@ -386,16 +411,20 @@ mod tests {
             bounds: Aabb::empty(),
             stats: ModelStats::default(),
             warnings: Vec::new(),
-            source: SourceFacts {
-                fixed_parents: fixed.to_vec(),
-                ..SourceFacts::default()
-            },
+            source,
         }))
     }
 
     /// 0 台（回して等倍に拡大）├1 脚（ずらして回す）│ └2 先 ├3 まとめ（単位行列）│ └4 中
     /// 5 棚（軸ごとに違う倍率）└6 札　7 つぶれ（大きさ 0）　8 斜め（回してある）
     fn sample(fixed: &[u32]) -> Document {
+        sample_with(SourceFacts {
+            fixed_parents: fixed.to_vec(),
+            ..SourceFacts::default()
+        })
+    }
+
+    fn sample_with(source: SourceFacts) -> Document {
         doc_of(
             &[
                 ("台", None, trs([1.0, 2.0, 3.0], 30.0, [2.0, 2.0, 2.0])),
@@ -409,8 +438,33 @@ mod tests {
                 ("斜め", None, trs([9.0, 0.0, 0.0], 30.0, [1.0, 1.0, 1.0])),
             ],
             &[1, 2, 4, 5, 6, 8],
-            fixed,
+            source,
         )
+    }
+
+    /// カメラや線だけのメッシュを持つノードは、描く形が無くても空のまとめ役ではない。ばらすと
+    /// そのノードがシーンから外れ、データに届かなくなる。
+    #[test]
+    fn nodes_that_carry_data_are_not_ungrouped() {
+        let doc = sample_with(SourceFacts {
+            payload_nodes: vec![3],
+            ..SourceFacts::default()
+        });
+        assert_eq!(
+            out_of_group(&doc, NodeId(3)),
+            Err(Refusal::HasData {
+                name: Arc::from("まとめ")
+            })
+        );
+        assert!(
+            Refusal::HasData {
+                name: Arc::from("まとめ")
+            }
+            .message_ja()
+            .contains("「まとめ」は、カメラや線などのデータを持つ部品なので、ばらせません")
+        );
+        // データを持たないまとめ役は、今までどおりばらせる。
+        assert!(out_of_group(&sample(&[]), NodeId(3)).is_ok());
     }
 
     fn close(a: &Affine3A, b: &Affine3A) -> bool {

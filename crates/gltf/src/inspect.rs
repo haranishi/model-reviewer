@@ -33,6 +33,28 @@ pub struct Opened<'a> {
     pub simplified: Vec<String>,
     pub unknown_optional: Vec<String>,
     pub texture_metadata: TextureMetadata,
+    /// 名前・変形・子のほかにデータを持つノード（昇順）。
+    pub payload_nodes: Vec<u32>,
+}
+
+/// 名前・変形・子のほかにデータを持つノード。知らない拡張を落とす前の JSON から調べる
+/// （落とした後は、知らない拡張だけを持つノードが空に見える）。
+fn payload_nodes(root: &Value) -> Vec<u32> {
+    let carries = |node: &Value| {
+        ["camera", "mesh", "skin", "weights"]
+            .iter()
+            .any(|key| node.get(key).is_some())
+            || node
+                .get("extensions")
+                .and_then(Value::as_object)
+                .is_some_and(|map| !map.is_empty())
+            || node.get("extras").is_some_and(|extras| !extras.is_null())
+    };
+    (0u32..)
+        .zip(root["nodes"].as_array().into_iter().flatten())
+        .filter(|(_, node)| carries(node))
+        .map(|(index, _)| index)
+        .collect()
 }
 
 pub fn open(bytes: &[u8]) -> Result<Opened<'_>, LoadError> {
@@ -48,6 +70,7 @@ pub fn open(bytes: &[u8]) -> Result<Opened<'_>, LoadError> {
     let mut value: gltf::json::Value = gltf::json::deserialize::from_slice(&json)
         .map_err(|error| LoadError::Json(error.to_string()))?;
     let texture_metadata = texture_metadata(&value)?;
+    let payload_nodes = payload_nodes(&value);
     strip_unknown_extensions(&mut value, 0)?;
     let mut root: Root = gltf::json::deserialize::from_value(value)
         .map_err(|error| LoadError::Json(error.to_string()))?;
@@ -78,6 +101,7 @@ pub fn open(bytes: &[u8]) -> Result<Opened<'_>, LoadError> {
         simplified,
         unknown_optional,
         texture_metadata,
+        payload_nodes,
     })
 }
 

@@ -14,6 +14,7 @@
 | 3 | 直した | `files_that_appear_or_change_after_the_choice_are_kept`、`cancelling_during_the_last_check_keeps_the_destination`、GLB は `a_file_that_appears_after_the_choice_is_kept` | 選んだときに無かった保存先は、在るファイルを置き換えない方法で確定する。在った保存先は、選んだときの版のままなら置き換える。最後の確かめの後にも「やめる」を聞く |
 | 5 | 直した（断る） | `fixed_parents_refuse_but_their_descendants_move`（直す前は、動く部品の子を最上位へ出せた）、`parts_driven_by_bones_or_animation_keep_their_parent` | 付け替えの前後で、一番近い「骨・アニメーションの対象の祖先」が違う操作を断る。設計の前提（子孫は動きも保たれる）を直した |
 | 7 | 直した（断る） | `branches_shared_with_another_scene_keep_their_structure`、`structure_changes_under_a_node_another_scene_uses_are_refused`、`reachable_follows_children_from_the_scene_roots` | ほかのシーンからも届くノードを読み込みで覚え、その子の並びを変える操作（足す・消す・移す・まとめる）を編集の時点で断る。書き出しの組み立ても断り、照合は各シーンから届く部品を比べる |
+| 8 | 直した（断る） | `nodes_that_carry_data_are_not_ungrouped`、`payload_nodes_lists_nodes_that_carry_data` | カメラ・メッシュ（線や点だけでも）・スキン・拡張・`extras` を持つノードを読み込みで覚え、「ばらす」を断る |
 
 ## 分かれ道で決めたこと（後で変えられる）
 

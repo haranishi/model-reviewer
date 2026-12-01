@@ -242,6 +242,25 @@ fn mirrored_part_faces_outward() {
     }
 }
 
+/// 単精度では行列式が 0 に丸まる小ささでも、鏡写しを見分ける（倍精度で符号を見る）。
+#[test]
+fn tiny_mirrored_part_faces_outward() {
+    let cube = shapes::build(ShapeKind::Cube, 1.0);
+    let world = Affine3A::from_scale(Vec3::new(-1.0e-16, 1.0e-16, 1.0e-16));
+    assert_eq!(world.matrix3.determinant(), 0.0, "単精度では符号が消える");
+    let parts = [StlPart {
+        world,
+        prims: vec![&cube],
+    }];
+    let (bytes, _) = write(&parts, &options(UnitLabel::M, UpAxis::Y)).unwrap();
+    let faces = file_triangles(&bytes);
+    assert_eq!(faces.len(), 12);
+    for (normal, [a, b, c]) in faces {
+        let outward = (a + b + c) / 3.0;
+        assert!(normal.dot(outward) > 0.0, "面が内を向いている");
+    }
+}
+
 #[test]
 fn zero_area_triangles_are_left_out_and_counted() {
     let mut cube = shapes::build(ShapeKind::Cube, 1.0);

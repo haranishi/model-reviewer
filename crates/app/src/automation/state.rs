@@ -107,7 +107,14 @@ fn for_each_node(session: &Session, mut each: impl FnMut(NodeRow<'_>)) {
             })
         });
         // 体積は部品の中の座標の値に、置き方の倍率（行列式の絶対値）を掛ける。
-        let scale = f64::from(node.world.matrix3.determinant().abs());
+        // 倍精度で求める（単精度では、小さな倍率の行列式が 0 に丸まる）。
+        let scale = glam::DMat3::from_cols_array(
+            &glam::Mat3::from(node.world.matrix3)
+                .to_cols_array()
+                .map(f64::from),
+        )
+        .determinant()
+        .abs();
         let size = node.world_aabb.max - node.world_aabb.min;
         each(NodeRow {
             name: node.name.as_ref(),

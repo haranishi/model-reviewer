@@ -163,7 +163,14 @@ impl PartMap {
     fn new(part: &StlPart<'_>, options: &StlWriteOptions) -> Self {
         Self {
             matrix: to_file(&part.world, options),
-            mirrored: part.world.matrix3.determinant() < 0.0,
+            // 符号は倍精度で見る（単精度では、小さな倍率の行列式が 0 に丸まり、鏡写しを見落とす）。
+            mirrored: glam::DMat3::from_cols_array(
+                &glam::Mat3::from(part.world.matrix3)
+                    .to_cols_array()
+                    .map(f64::from),
+            )
+            .determinant()
+                < 0.0,
         }
     }
 

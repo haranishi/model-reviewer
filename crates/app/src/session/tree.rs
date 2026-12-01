@@ -86,7 +86,7 @@ pub(super) fn group(session: &mut Session) {
         let Some((ancestor, branch)) = reparent::group_place(doc, &roots) else {
             return;
         };
-        let moved = match reparent::into_parent(doc, &roots, ancestor) {
+        let moved = match reparent::into_new_group(doc, &roots, ancestor) {
             Ok(moved) => moved,
             Err(refusal) => {
                 session.status_text = refusal.message_ja();

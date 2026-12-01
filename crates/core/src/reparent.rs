@@ -197,6 +197,27 @@ pub fn into_parent(
     roots: &[NodeId],
     parent: Option<NodeId>,
 ) -> Result<Vec<Moved>, Refusal> {
+    plan(doc, roots, parent, false)
+}
+
+/// `into_parent` と同じ並びを、`parent` の子として新しく作るまとめ役の下へ移すものとして作る
+/// （「まとめる」）。姿勢は `parent` の子と同じ（まとめ役は単位行列）。骨の検査だけが違い、
+/// 移す根は全部、作る予定のまとめ役という1つの仮の親の下に集まるものとして見る。最上位に
+/// 作るまとめ役へ、離れた枝の骨を一緒に入れても、骨は別々の根に分かれない。
+pub fn into_new_group(
+    doc: &Document,
+    roots: &[NodeId],
+    parent: Option<NodeId>,
+) -> Result<Vec<Moved>, Refusal> {
+    plan(doc, roots, parent, true)
+}
+
+fn plan(
+    doc: &Document,
+    roots: &[NodeId],
+    parent: Option<NodeId>,
+    grouped: bool,
+) -> Result<Vec<Moved>, Refusal> {
     if roots.is_empty() {
         return Err(Refusal::Nothing);
     }
@@ -269,15 +290,26 @@ pub fn into_parent(
             after,
         });
     }
-    skins_kept(doc, roots, parent)?;
+    skins_kept(doc, roots, parent, grouped)?;
     Ok(moved)
 }
+
+/// 最上位に作る予定のまとめ役を表す仮の番号（実在の部品の番号にならない）。
+const NEW_GROUP: NodeId = NodeId(u32::MAX);
 
 /// `roots`（番号の昇順）を `parent` の子へ移した後も、スキンごとに、骨が共通の根を持ち、
 /// `skeleton` があればその下に残るか。glTF の決まりで、破ると書き出したファイルをほかの
 /// ソフトが読めない。骨そのものは親を替えられないが、骨を含む枝ごと移すと破れる。もともと
 /// 守れていないスキンは、ここでは止めない。ファイルにある部品だけを見る（写しは骨ではない）。
-fn skins_kept(doc: &Document, roots: &[NodeId], parent: Option<NodeId>) -> Result<(), Refusal> {
+///
+/// `grouped` は、`parent` の子として作るまとめ役の下へ移すとき。最上位に作るなら、移す根は
+/// それぞれが最上位になるのではなく、まとめ役（`NEW_GROUP`）が共通の最上位になる。
+fn skins_kept(
+    doc: &Document,
+    roots: &[NodeId],
+    parent: Option<NodeId>,
+    grouped: bool,
+) -> Result<(), Refusal> {
     let skins = &doc.base().source.skins;
     if skins.is_empty() {
         return Ok(());
@@ -313,7 +345,8 @@ fn skins_kept(doc: &Document, roots: &[NodeId], parent: Option<NodeId>) -> Resul
             };
             let (top, carried) = trace(joint);
             // 最上位へ移す根は、それ自身が最上位になる。
-            let after = carried.map_or(top, |root| target_top.unwrap_or(root));
+            let own_top = |root| if grouped { NEW_GROUP } else { root };
+            let after = carried.map_or(top, |root| target_top.unwrap_or(own_top(root)));
             match first {
                 None => first = Some((top, after, carried)),
                 Some((first_top, first_after, first_carried)) => {
@@ -409,7 +442,7 @@ pub fn out_of_group(doc: &Document, group: NodeId) -> Result<Vec<Moved>, Refusal
         });
     }
     // まとめ役が最上位で、骨が別々の子の中にあると、ばらした後は共通の根が無くなる。
-    skins_kept(doc, &children, node.parent)?;
+    skins_kept(doc, &children, node.parent, false)?;
     Ok(moved)
 }
 
@@ -625,6 +658,16 @@ mod tests {
             out_of_group(&doc, NodeId(0)),
             Err(Refusal::SplitsSkin { .. })
         ));
+        // 「まとめる」は、骨のある2本と別の根を、最上位に作る1つのまとめ役へ入れる。骨は
+        // まとめ役の下にそろうので通す（直す前は、2本が別々の最上位になると数えて断った）。
+        let together = [NodeId(1), NodeId(3), NodeId(8)];
+        assert!(matches!(
+            into_parent(&doc, &together, None),
+            Err(Refusal::SplitsSkin { .. })
+        ));
+        assert!(into_new_group(&doc, &together, None).is_ok());
+        // 骨のある枝の片方だけを最上位のまとめ役へ入れると、骨が分かれるので断る。
+        assert_eq!(into_new_group(&doc, &[NodeId(1), NodeId(8)], None), split);
         assert!(into_parent(&doc, &[NodeId(1)], Some(NodeId(3))).is_ok());
         assert!(into_parent(&doc, &[NodeId(1), NodeId(3)], Some(NodeId(8))).is_ok());
         assert!(into_parent(&doc, &[NodeId(0)], Some(NodeId(8))).is_ok());

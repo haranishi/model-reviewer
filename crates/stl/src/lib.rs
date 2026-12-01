@@ -22,7 +22,9 @@ use model_reviewer_core::units::{UnitLabel, UpAxis};
 
 pub use detect::detect;
 pub use error::{StlError, StlWriteError};
-pub use write::{StlPart, StlWriteOptions, StlWritten, file_len, header, survey, write_stl};
+pub use write::{
+    StlPart, StlWriteOptions, StlWritten, file_len, header, inspect_part, survey, write_stl,
+};
 
 /// STL の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

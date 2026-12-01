@@ -88,6 +88,8 @@ pub struct ExportHooks {
     pub after_stl_base: Option<StlBaseHook>,
     pub before_build: Option<StageHook>,
     pub before_write: Option<StageHook>,
+    /// STL の閉じた形の検査の途中（65,536 枚ごとの区切り）で呼ぶ。
+    pub inspecting: Option<StageHook>,
     pub before_verify: Option<StageHook>,
     /// 一時ファイルへ書いた直後に呼ぶ（照合の失敗を再現する試験用）。
     pub after_write: Option<PathHook>,

@@ -6,9 +6,9 @@
 //! - 保存先の確かめは GLB と同じ関数を通す。付け替えの直前にも確かめる。
 //! - 書いた後は、ファイルの長さと書き戻した数だけを見る（全体を読み直すと、重いモデルでメモリを使う）。
 //! - やめたとき・失敗したときは一時ファイルを消し、保存先に何も残さない。
-//! - 閉じた形の検査は部品ごと。同じ描画の並びを持つ部品は1回だけ調べ、控えは仕事の間だけ持つ。
+//! - 閉じた形の検査は部品ごとで、書く座標（丸めた後）で調べる。部品の置き方で結果が変わるので、
+//!   同じ形状でも部品ごとに調べる。控えは仕事の間だけ持ち、検査の間も「やめる」を聞く。
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 
 use glam::Affine3A;
 use model_reviewer_core::scene::{Model, Primitive};
-use model_reviewer_core::solid::{self, ShellReport};
-use model_reviewer_stl::{StlPart, StlWriteError, StlWriteOptions, StlWritten, file_len, survey};
+use model_reviewer_core::solid::{self, Inspector, ShellReport};
+use model_reviewer_stl::{
+    StlPart, StlWriteError, StlWriteOptions, StlWritten, file_len, inspect_part, survey,
+};
 
 use super::protection::FileHistory;
 use super::{ExportFailure, ExportHooks, call_hook, check_destination, create_temp, panic_text};
@@ -52,14 +54,36 @@ pub struct StlRequest {
     pub options: StlWriteOptions,
 }
 
+/// 閉じた形の検査の合計。検査は部品ごとで、部品どうしのつながりは見ない。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shells {
+    /// 閉じていない部品の数。
+    pub open_parts: u64,
+    /// すき間か重なりのある辺の数の合計。
+    pub open_edges: u64,
+    /// 同じ3点を使う面が重なっている所の数の合計。
+    pub repeated_faces: u64,
+    /// 辺は合っているが厚みの無い部品の数（`open_parts` に含む）。
+    pub flat_parts: u64,
+}
+
+impl Shells {
+    fn add(&mut self, report: &ShellReport) {
+        if !report.is_closed() {
+            self.open_parts += 1;
+            self.open_edges += report.open_edges;
+            self.repeated_faces += report.repeated_faces;
+            self.flat_parts += u64::from(report.flat);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StlDone {
     pub path: PathBuf,
     pub written: StlWritten,
-    /// 閉じていない部品の数と、すき間のある辺の数の合計。
-    pub open_parts: u64,
-    pub open_edges: u64,
-    /// 閉じた形の検査を行った回数（同じ描画の並びは1回）。
+    pub shells: Shells,
+    /// 閉じた形の検査を行った回数（部品ごとに1回）。
     pub inspections: u64,
     pub inspect_time: Duration,
     pub write_time: Duration,
@@ -87,7 +111,12 @@ impl StlFailure {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StlEvent {
-    /// 済んだ三角形の数と、全体の数。
+    /// 閉じた形を調べている。調べ終えた三角形の数と、全体の数。
+    Inspecting {
+        done: u64,
+        total: u64,
+    },
+    /// 書いている。済んだ三角形の数と、全体の数。
     Progress {
         done: u64,
         total: u64,
@@ -258,24 +287,41 @@ fn run(
     if total == 0 {
         return Err(StlWriteError::NoTriangles.into());
     }
-    let mut seen: HashMap<&[u32], ShellReport> = HashMap::new();
-    let (mut open_parts, mut open_edges) = (0u64, 0u64);
-    for (spec, part) in request.parts.iter().zip(&parts) {
+    // 部品ごとに、書く座標で調べる（丸めた後の座標と、書かない面を反映する）。控えは使い回す。
+    send(tx, wake, StlEvent::Inspecting { done: 0, total });
+    let mut inspector = Inspector::new(solid::DEFAULT_BUDGET);
+    let mut shells = Shells::default();
+    let mut before = 0u64;
+    for part in &parts {
         if cancel.load(Ordering::Relaxed) {
             return Err(End::Cancelled);
         }
-        let report = *seen
-            .entry(spec.prims.as_slice())
-            .or_insert_with(|| solid::inspect(&part.prims, solid::DEFAULT_BUDGET));
-        if !report.is_closed() {
-            open_parts += 1;
-            open_edges += report.open_edges;
-        }
+        let own: u64 = part
+            .prims
+            .iter()
+            .map(|p| (p.indices.len() / 3) as u64)
+            .sum();
+        let mut tick = |visited: u64, expected: u64| {
+            sample(&mut peak_mem);
+            // この部品の中の進み（延べの数 ÷ 見込み）を、三角形の数に直して知らせる。
+            let within = (u128::from(own) * u128::from(visited.min(expected))
+                / u128::from(expected.max(1))) as u64;
+            let done = before + within;
+            send(tx, wake, StlEvent::Inspecting { done, total });
+            call_hook(&hooks.inspecting);
+            !cancel.load(Ordering::Relaxed)
+        };
+        let Some(report) = inspect_part(part, &request.options, &mut inspector, &mut tick) else {
+            return Err(End::Cancelled);
+        };
+        shells.add(&report);
+        before += own;
     }
-    let inspections = seen.len() as u64;
-    drop(seen);
-    let inspect_time = started.elapsed();
+    let inspections = parts.len() as u64;
+    // 検査の控えを持っている間の量も、増え方に入れる。
     sample(&mut peak_mem);
+    drop(inspector);
+    let inspect_time = started.elapsed();
     send(tx, wake, StlEvent::Progress { done: 0, total });
 
     // 2. 一時ファイルへ書く。
@@ -317,8 +363,7 @@ fn run(
     Ok(StlDone {
         path: destination,
         written,
-        open_parts,
-        open_edges,
+        shells,
         inspections,
         inspect_time,
         write_time,

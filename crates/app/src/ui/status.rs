@@ -153,10 +153,17 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
     });
 }
 
-/// STL の書き出しの進み具合（済んだ三角形の数 ÷ 全体）。
-pub fn stl_progress_label((done, total): (u64, u64)) -> String {
-    let percent = (done.min(total) * 100).checked_div(total).unwrap_or(0);
-    format!("STL を書き出し中 {percent}%")
+/// STL の書き出しの進み具合（済んだ三角形の数 ÷ 全体）。閉じた形を調べている間は、そう書く。
+pub fn stl_progress_label(progress: crate::session::export_stl::StlProgress) -> String {
+    let (done, total) = (progress.done, progress.total);
+    let percent = (u128::from(done.min(total)) * 100)
+        .checked_div(u128::from(total))
+        .unwrap_or(0);
+    if progress.inspecting {
+        format!("STL の形を調べています {percent}%")
+    } else {
+        format!("STL を書き出し中 {percent}%")
+    }
 }
 
 fn show_middle(ui: &mut egui::Ui, session: &Session) {

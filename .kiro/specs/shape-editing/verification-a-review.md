@@ -15,6 +15,8 @@
 | 5 | 直した（断る） | `fixed_parents_refuse_but_their_descendants_move`（直す前は、動く部品の子を最上位へ出せた）、`parts_driven_by_bones_or_animation_keep_their_parent` | 付け替えの前後で、一番近い「骨・アニメーションの対象の祖先」が違う操作を断る。設計の前提（子孫は動きも保たれる）を直した |
 | 7 | 直した（断る） | `branches_shared_with_another_scene_keep_their_structure`、`structure_changes_under_a_node_another_scene_uses_are_refused`、`reachable_follows_children_from_the_scene_roots` | ほかのシーンからも届くノードを読み込みで覚え、その子の並びを変える操作（足す・消す・移す・まとめる）を編集の時点で断る。書き出しの組み立ても断り、照合は各シーンから届く部品を比べる |
 | 8 | 直した（断る） | `nodes_that_carry_data_are_not_ungrouped`、`payload_nodes_lists_nodes_that_carry_data` | カメラ・メッシュ（線や点だけでも）・スキン・拡張・`extras` を持つノードを読み込みで覚え、「ばらす」を断る |
+| 14 | 直した（部品をまたぐ照合はしない） | `inspection_follows_the_written_coordinates`（直す途中の版は、つぶした箱を閉じた形と答えた）、`faces_laid_on_each_other_and_crowded_edges_are_not_closed`、`closed_is_judged_on_what_was_written_and_says_it_is_per_part` | STL の検査を、書く座標（丸めた後）で、書く面だけを使って部品ごとに行う。辺は「向きの違う2枚の面にちょうど1回ずつ」のときだけ合っているとし、重なった面と、厚みの無い形（表と裏を貼り合わせた板）も閉じていない扱いにする。結果の文を「部品ごとに調べて、どれも閉じた形です」に変えた |
+| 15 | 直した | `many_copies_of_one_triangle_stay_within_the_budget`、`inspection_stops_when_told_to`、`the_shape_check_shows_progress_and_can_be_cancelled` | 控えは上限を超えて確保しない（同じ鍵は2件まで。入りきらない組は分け直す）。形状が入りきるときは走査が1回で済む。検査の途中でも 65,536 枚ごとに「やめる」を聞き、進み具合を「STL の形を調べています N%」と出す |
 
 ## 分かれ道で決めたこと（後で変えられる）
 
@@ -23,4 +25,6 @@
 - 5: 骨を含む枝を、動く祖先の無い所どうしで移すのは通す。1つのスキンの骨が別々の根に分かれないか（glTF の「共通の根」）は調べていない。
 - 7: 断るのは構造の変更だけ。共有するノードの位置・名前・色の変更は通し、ほかのシーンにも現れる（ノードを共有するファイルの作りのため）。枝を編集用に複製する方法は採らなかった（元の番号を変えない決まりと、拡張が指す番号を直せないため）。
 - 20: 掴んだ行そのものへ戻して離したときは、理由を出さない（やめる操作として扱う）。
+- 14: 同じ形状でも部品ごとに調べるので、検査の時間は書く三角形の数に比例する（前は形状の種類の数に比例した）。部品10万個のモデルでの時間は `heavy-stl` で測る。「すき間のある辺」の数え方は、向きの数の差の合計から、合っていない辺の本数に変えた（穴1つ・板1枚では同じ値になる）。向きが逆の殻と正しい殻を1つの部品に入れて体積が打ち消し合う形も、厚みが無い扱いになる。
+- 14: 手順書の画像 `stl-out-result.png` は、前の文「閉じた形です」のままである（画像は進行役が撮り直す）。
 - 2: 自動操作の画像（`screenshot`）にも同じ確かめを入れた。画像は一時ファイルを経由しない（保存の関数が拡張子で形式を決めるため）。

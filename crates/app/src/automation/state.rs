@@ -293,6 +293,8 @@ fn state_root(session: &Session, with_nodes: bool) -> Value {
             "collapsed": copy.collapsed,
             "open_edges": copy.open_edges,
             "open_parts": copy.open_parts,
+            "repeated_faces": copy.repeated_faces,
+            "flat_parts": copy.flat_parts,
             "hidden_parts": copy.hidden_parts,
             "size": copy.size.map(f64::from),
         })),

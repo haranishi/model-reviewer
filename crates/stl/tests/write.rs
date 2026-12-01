@@ -414,3 +414,68 @@ fn progress_counts_source_triangles_and_can_cancel() {
     assert!(matches!(result, Err(StlWriteError::Cancelled)));
     assert_eq!(calls, 1);
 }
+
+#[test]
+fn inspection_follows_the_written_coordinates() {
+    use model_reviewer_core::solid::{DEFAULT_BUDGET, Inspector};
+    use model_reviewer_stl::inspect_part;
+
+    let cube = shapes::build(ShapeKind::Cube, 1.0);
+    let option = options(UnitLabel::Mm, UpAxis::Z);
+    let check = |world: Affine3A| {
+        let part = StlPart {
+            world,
+            prims: vec![&cube],
+        };
+        let report = inspect_part(
+            &part,
+            &option,
+            &mut Inspector::new(DEFAULT_BUDGET),
+            &mut |_, _| true,
+        )
+        .unwrap();
+        let (_, written) = write(std::slice::from_ref(&part), &option).unwrap();
+        (report, written)
+    };
+
+    // そのままと鏡写しは閉じている。体積は書く座標（mm）での値。
+    for scale in [Vec3::ONE, Vec3::new(-2.0, 1.0, 0.5)] {
+        let world = Affine3A::from_scale_rotation_translation(
+            scale,
+            Quat::from_rotation_y(0.7),
+            Vec3::new(5.0, -2.0, 3.0),
+        );
+        let (report, written) = check(world);
+        assert!(report.is_closed(), "{scale}: {report:?}");
+        assert_eq!(report.triangles - report.degenerate, written.triangles);
+        let volume = report.volume.unwrap();
+        assert!((volume / 1.0e9 - 1.0).abs() < 1.0e-4, "{volume}");
+    }
+
+    // 1軸の倍率を 0 にして平らにつぶす。横の面は書かれず、上と下の面が同じ場所に重なる。
+    let (report, written) = check(Affine3A::from_scale(Vec3::new(1.0, 0.0, 1.0)));
+    assert_eq!(written.collapsed, 8);
+    assert_eq!(report.degenerate, 8);
+    assert_eq!(report.triangles - report.degenerate, written.triangles);
+    // 辺は合っているが、厚みが無い。離れた所でつぶしても同じ。
+    assert!(!report.is_closed(), "{report:?}");
+    assert!(report.flat && report.open_edges == 0, "{report:?}");
+    let world = Affine3A::from_scale_rotation_translation(
+        Vec3::new(1.0, 0.0, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(3.0, 7.0, -2.0),
+    );
+    let (report, _) = check(world);
+    assert!(report.flat && !report.is_closed(), "{report:?}");
+
+    // 遠くへ置いて、丸めで細い面が潰れた形も、書いた面だけで調べる。
+    let far = Affine3A::from_scale_rotation_translation(
+        Vec3::new(1.0, 1.0e-9, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(0.0, 4.0e6, 0.0),
+    );
+    let (report, written) = check(far);
+    assert!(written.collapsed > 0, "{written:?}");
+    assert_eq!(report.triangles - report.degenerate, written.triangles);
+    assert!(!report.is_closed(), "{report:?}");
+}

@@ -25,6 +25,7 @@ pub const NO_VISIBLE_TRIANGLES: &str = "見えている部品に三角形があ�
 pub const NO_SELECTED_TRIANGLES: &str = "選んだ部品に三角形がありません";
 pub const CANCELLED: &str = "STL の書き出しをやめました（何も書いていません）";
 pub const DONE: &str = "STL を書き出しました（作業の対象は変わりません）";
+const CLOSED: &str = "部品ごとに調べて、どれも閉じた形です";
 const NOT_CARRIED: &str = "色・画像・名前・親子・注釈は STL に入りません";
 const USE_GLB: &str = "続きの作業は GLB に書き出してください";
 const COLLAPSED: &str = "丸めで潰れた三角形を省いたので、すき間ができている場合があります";
@@ -33,12 +34,22 @@ const SECTION_IGNORED: &str = "断面では切らずに、全部を書きまし�
 /// 実行中の STL の書き出し。
 pub(crate) struct StlJob {
     pub handle: StlHandle,
+    /// 閉じた形を調べている間は真。書き始めると偽。
+    pub inspecting: bool,
     pub done: u64,
     pub total: u64,
     pub choice: StlChoice,
     /// 含めなかった非表示の部品の数。
     pub hidden_parts: u64,
     pub section: bool,
+}
+
+/// 実行中の STL の書き出しの進み具合。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StlProgress {
+    pub inspecting: bool,
+    pub done: u64,
+    pub total: u64,
 }
 
 /// 直近の STL の書き出しの結果（状態の `export_copy`）。
@@ -52,8 +63,12 @@ pub struct StlCopy {
     /// 形状の時点で面積 0 だった数と、丸めで潰れた数。
     pub degenerate: u64,
     pub collapsed: u64,
+    /// 閉じた形の検査（部品ごと）。閉じていない部品の数、すき間か重なりのある辺の数、
+    /// 重なった面の数、厚みの無い部品の数。
     pub open_edges: u64,
     pub open_parts: u64,
+    pub repeated_faces: u64,
+    pub flat_parts: u64,
     pub hidden_parts: u64,
     /// 書いた座標での外形の大きさ。
     pub size: [f32; 3],
@@ -176,6 +191,7 @@ pub(super) fn export_stl(session: &mut Session, path: PathBuf, choice: StlChoice
     );
     session.stl_job = Some(StlJob {
         handle,
+        inspecting: true,
         done: 0,
         total: picked.triangles,
         choice,
@@ -203,9 +219,14 @@ pub(super) fn poll(session: &mut Session) -> bool {
     }
     for event in events {
         match event {
+            StlEvent::Inspecting { done, total } => {
+                if let Some(job) = session.stl_job.as_mut() {
+                    (job.inspecting, job.done, job.total) = (true, done, total);
+                }
+            }
             StlEvent::Progress { done, total } => {
                 if let Some(job) = session.stl_job.as_mut() {
-                    (job.done, job.total) = (done, total);
+                    (job.inspecting, job.done, job.total) = (false, done, total);
                 }
             }
             StlEvent::Done(done) => finish(session, *done),
@@ -239,8 +260,10 @@ fn finish(session: &mut Session, done: StlDone) {
         triangles: written.triangles,
         degenerate: written.degenerate,
         collapsed: written.collapsed,
-        open_edges: done.open_edges,
-        open_parts: done.open_parts,
+        open_edges: done.shells.open_edges,
+        open_parts: done.shells.open_parts,
+        repeated_faces: done.shells.repeated_faces,
+        flat_parts: done.shells.flat_parts,
         hidden_parts: job.hidden_parts,
         size: [0, 1, 2].map(|axis| written.max[axis] - written.min[axis]),
     };
@@ -298,13 +321,23 @@ pub fn result_lines(copy: &StlCopy, section: bool) -> Vec<String> {
             grouped(skipped)
         )
     });
+    // 検査は部品ごと。部品どうしが合わさって閉じる形は、閉じていない部品として数える。
     lines.push(if copy.open_parts == 0 {
-        "閉じた形です".to_owned()
+        CLOSED.to_owned()
     } else {
+        let reasons: Vec<String> = [
+            (copy.open_edges, "すき間か重なりのある辺", "本"),
+            (copy.repeated_faces, "重なった面", "組"),
+            (copy.flat_parts, "厚みの無い部品", "個"),
+        ]
+        .into_iter()
+        .filter(|(count, _, _)| *count > 0)
+        .map(|(count, what, unit)| format!("{what} {} {unit}", grouped(count)))
+        .collect();
         format!(
-            "閉じていない部品が {} 個あります（すき間のある辺 {} 本）",
+            "閉じていない部品が {} 個あります（{}）",
             grouped(copy.open_parts),
-            grouped(copy.open_edges)
+            reasons.join("、")
         )
     });
     if copy.collapsed > 0 {

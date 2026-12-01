@@ -4,7 +4,7 @@ use glam::Vec3;
 use model_reviewer_core::math::Aabb;
 use model_reviewer_core::scene::{Primitive, Vertex};
 use model_reviewer_core::shapes::{self, ShapeKind};
-use model_reviewer_core::solid::{DEFAULT_BUDGET, ShellReport, inspect};
+use model_reviewer_core::solid::{DEFAULT_BUDGET, Inspector, ShellReport, inspect, visit};
 
 fn prim(positions: &[[f32; 3]], indices: &[u32]) -> Primitive {
     let mut local_aabb = Aabb::empty();
@@ -124,14 +124,116 @@ fn small_budget_gives_the_same_report() {
     ];
     for (index, prims) in cases.iter().enumerate() {
         let full = inspect(prims, DEFAULT_BUDGET);
-        // 辺 64 本ぶん（下限）から、少しずつ広げる。組の分け方が変わっても結果は同じ。
-        for budget in [0, 1, 1024, 4096, 40_000, 1 << 20] {
+        // 鍵 64 件ぶん（下限）から、少しずつ広げる。組の分け方が変わっても結果は同じ。
+        for budget in [0, 2048, 4096, 40_000, 1 << 20] {
             assert_eq!(inspect(prims, budget), full, "{index} {budget}");
         }
     }
     assert_eq!(inspect(&[&holed], 0).open_edges, 3);
-    // 同じ穴あきの球を2つ重ねると、すき間は2倍。
-    assert_eq!(inspect(&[&holed, &holed], 1024).open_edges, 6);
+}
+
+/// 立方体を `offset` だけずらした写し。
+fn moved(source: &Primitive, offset: [f32; 3]) -> Primitive {
+    let mut out = source.clone();
+    for vertex in &mut out.vertices {
+        for (value, by) in vertex.position.iter_mut().zip(offset) {
+            *value += by;
+        }
+    }
+    out
+}
+
+#[test]
+fn faces_laid_on_each_other_and_crowded_edges_are_not_closed() {
+    // 同じ三角形の表と裏を重ねた板。辺の向きは打ち消し合うが、閉じた形ではない。
+    let plate = prim(
+        &[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        &[0, 1, 2, 0, 2, 1],
+    );
+    let report = check(&[&plate]);
+    assert_eq!((report.open_edges, report.repeated_faces), (0, 1));
+    assert!(!report.is_closed());
+    assert_eq!(report.volume, None);
+
+    // 四角の表と裏を、違う対角線で貼り合わせた板。辺は合い、同じ面も無いが、厚みが無い。
+    let square = [
+        [3.0, 5.0, 0.0],
+        [4.0, 5.0, 0.0],
+        [4.0, 5.0, 1.0],
+        [3.0, 5.0, 1.0],
+    ];
+    let sheet = prim(&square, &[0, 1, 2, 0, 2, 3, 1, 0, 3, 1, 3, 2]);
+    let report = check(&[&sheet]);
+    assert_eq!((report.open_edges, report.repeated_faces), (0, 0));
+    assert!(report.flat && !report.is_closed(), "{report:?}");
+    assert_eq!(report.volume, None);
+    // 遠くに置いた小さな立方体は、厚みがある（体積は基準の頂点から計算する）。
+    let far = moved(&shapes::build(ShapeKind::Cube, 0.5), [4.0e5, -4.0e5, 4.0e5]);
+    let report = check(&[&far]);
+    assert!(report.is_closed() && !report.flat, "{report:?}");
+    assert!(close(report.volume.unwrap(), 0.125, 1.0e-9), "{report:?}");
+
+    // 同じ立方体を2つ重ねる。どの辺にも面が4枚集まり、どの面も2枚ある。
+    let cube = shapes::build(ShapeKind::Cube, 2.0);
+    let report = check(&[&cube, &cube]);
+    assert_eq!((report.open_edges, report.repeated_faces), (18, 12));
+    assert!(!report.is_closed());
+
+    // 辺1本だけで触れる2つの立方体。それぞれは閉じているが、触れた辺に面が4枚集まる。
+    let other = moved(&cube, [2.0, 2.0, 0.0]);
+    assert!(check(&[&other]).is_closed());
+    let report = check(&[&cube, &other]);
+    assert_eq!((report.open_edges, report.repeated_faces), (1, 0));
+    assert!(!report.is_closed());
+    // 作業領域を小さくしても同じ。
+    for budget in [0, 1024] {
+        assert_eq!(inspect(&[&cube, &other], budget), report, "{budget}");
+        assert_eq!(inspect(&[&cube, &cube], budget).open_edges, 18, "{budget}");
+    }
+}
+
+#[test]
+fn many_copies_of_one_triangle_stay_within_the_budget() {
+    // 同じ三角形を7万枚。辺の鍵は3種類しか無いので、控えは増えない。
+    let mut same = prim(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[]);
+    same.indices = [0, 1, 2].repeat(70_000);
+    for budget in [0usize, 1024, 1 << 16] {
+        let mut inspector = Inspector::new(budget);
+        let report = inspector
+            .inspect(70_000, &|sink| visit(&[&same], sink), &mut |_, _| true)
+            .unwrap();
+        assert_eq!((report.triangles, report.open_edges), (70_000, 3));
+        assert_eq!(report.repeated_faces, 1);
+        assert!(!report.is_closed());
+        assert!(
+            inspector.reserved_bytes() <= budget.max(64 * 16),
+            "{budget}: {}",
+            inspector.reserved_bytes()
+        );
+    }
+    // 鍵の種類が多い形も、決めた量を超えない（組に分けて調べる）。
+    let sphere = shapes::build(ShapeKind::Sphere, 3.0);
+    let mut inspector = Inspector::new(2048);
+    let report = inspector
+        .inspect(1, &|sink| visit(&[&sphere], sink), &mut |_, _| true)
+        .unwrap();
+    assert!(report.is_closed(), "{report:?}");
+    assert!(inspector.reserved_bytes() <= 2048);
+}
+
+#[test]
+fn inspection_stops_when_told_to() {
+    let mut same = prim(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[]);
+    same.indices = [0, 1, 2].repeat(200_000);
+    let mut asked = 0u32;
+    let mut inspector = Inspector::new(DEFAULT_BUDGET);
+    let report = inspector.inspect(200_000, &|sink| visit(&[&same], sink), &mut |_, _| {
+        asked += 1;
+        asked < 2
+    });
+    assert_eq!(report, None);
+    // 2回目の問い合わせでやめる（20万枚を最後まで回らない）。
+    assert_eq!(asked, 2);
 }
 
 #[test]
@@ -171,12 +273,12 @@ fn zero_area_triangles_are_counted_and_left_out() {
 
 #[test]
 fn winding_and_signed_zero() {
-    // 三角形1枚の向きが逆だと、3本の辺で向きが合わない（1本につき差が2）。
+    // 三角形1枚の向きが逆だと、3本の辺で向きが合わない。
     let cube = shapes::build(ShapeKind::Cube, 2.0);
     let mut flipped = cube.clone();
     flipped.indices.swap(1, 2);
     let report = check(&[&flipped]);
-    assert_eq!(report.open_edges, 6);
+    assert_eq!(report.open_edges, 3);
     assert!(!report.is_closed());
 
     // 全部が裏返っていても閉じている。体積は正の値で出す。

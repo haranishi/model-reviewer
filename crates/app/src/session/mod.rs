@@ -844,9 +844,13 @@ impl Session {
         self.export_job.is_some() || self.stl_job.is_some()
     }
 
-    /// STL の書き出しの進み具合（済んだ三角形の数と全体）。
-    pub fn stl_progress(&self) -> Option<(u64, u64)> {
-        self.stl_job.as_ref().map(|job| (job.done, job.total))
+    /// STL の書き出しの進み具合（調べているか書いているかと、済んだ三角形の数と全体）。
+    pub fn stl_progress(&self) -> Option<export_stl::StlProgress> {
+        self.stl_job.as_ref().map(|job| export_stl::StlProgress {
+            inspecting: job.inspecting,
+            done: job.done,
+            total: job.total,
+        })
     }
 
     pub fn export_stage(&self) -> Option<ExportStage> {

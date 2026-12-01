@@ -10,9 +10,10 @@
 
 use std::io::{Seek, SeekFrom, Write};
 
-use glam::{Affine3A, DAffine3, DMat3, DVec3};
+use glam::{Affine3A, DAffine3, DMat3, DVec3, Vec3};
 use model_reviewer_core::math::Aabb;
 use model_reviewer_core::scene::Primitive;
+use model_reviewer_core::solid::{self, Inspector, ShellReport};
 use model_reviewer_core::units::{UnitLabel, UpAxis};
 
 use crate::detect::{BINARY_MIN_BYTES, BINARY_TRIANGLE_BYTES};
@@ -140,6 +141,84 @@ fn has_area(a: DVec3, b: DVec3, c: DVec3) -> Option<DVec3> {
     (length > 0.0 && length.is_finite()).then(|| cross / length)
 }
 
+/// 三角形1枚を書く座標に直した結果。
+enum Face {
+    /// 形状の時点で面積が無い（番号が範囲の外のものを含む）。
+    Degenerate,
+    /// 座標の丸めで面積が無くなった。
+    Collapsed,
+    /// 書く座標が有限でない。
+    OutOfRange,
+    /// 書く3点（丸めた後）と、その3点から出した向き。
+    Solid { points: [Vec3; 3], normal: DVec3 },
+}
+
+/// 部品1つを書く座標へ移す計算。書く処理と閉じた形の検査が、同じものを使う。
+struct PartMap {
+    matrix: DAffine3,
+    mirrored: bool,
+}
+
+impl PartMap {
+    fn new(part: &StlPart<'_>, options: &StlWriteOptions) -> Self {
+        Self {
+            matrix: to_file(&part.world, options),
+            mirrored: part.world.matrix3.determinant() < 0.0,
+        }
+    }
+
+    fn face(&self, prim: &Primitive, tri: &[u32; 3]) -> Face {
+        let at = |i: u32| prim.vertices.get(i as usize).map(|v| double(v.position));
+        let (Some(a), Some(b), Some(c)) = (at(tri[0]), at(tri[1]), at(tri[2])) else {
+            return Face::Degenerate;
+        };
+        if has_area(a, b, c).is_none() {
+            return Face::Degenerate;
+        }
+        let (b, c) = if self.mirrored { (c, b) } else { (b, c) };
+        // 最後に1回だけ単精度へ丸める。
+        let points = [a, b, c].map(|p| self.matrix.transform_point3(p).as_vec3());
+        if points.iter().any(|p| !p.is_finite()) {
+            return Face::OutOfRange;
+        }
+        let [fa, fb, fc] = points.map(|p| p.as_dvec3());
+        match has_area(fa, fb, fc) {
+            Some(normal) => Face::Solid { points, normal },
+            None => Face::Collapsed,
+        }
+    }
+}
+
+/// 部品1つを、書く座標で調べる。丸めた後の座標を使い、書かない三角形は辺に入れないので、
+/// 結果は書いたファイルの中のこの部品と合う。`keep_going` が偽を返したら `None`。
+pub fn inspect_part(
+    part: &StlPart<'_>,
+    options: &StlWriteOptions,
+    inspector: &mut Inspector,
+    keep_going: &mut dyn FnMut(u64, u64) -> bool,
+) -> Option<ShellReport> {
+    let map = PartMap::new(part, options);
+    let triangles = part
+        .prims
+        .iter()
+        .map(|prim| (prim.indices.len() / 3) as u64)
+        .sum();
+    let visit = |sink: &mut solid::Sink<'_>| {
+        for prim in &part.prims {
+            for tri in prim.indices.as_chunks::<3>().0 {
+                let face = match map.face(prim, tri) {
+                    Face::Solid { points, .. } => Some(points.map(|p| p.to_array())),
+                    _ => None,
+                };
+                if !sink(face) {
+                    return;
+                }
+            }
+        }
+    };
+    inspector.inspect(triangles, &visit, keep_going)
+}
+
 /// `parts` の三角形を、部品の順・描画の順・三角形の順に書く。`progress` には済んだ元の三角形の数を
 /// 渡し、偽が返ったらやめる（`Cancelled`）。書いた三角形が無ければ `NoTriangles`。
 /// 途中で誤りになったときの `out` の中身は決めない（呼ぶ側が一時ファイルを捨てる）。
@@ -159,33 +238,24 @@ pub fn write_stl<W: Write + Seek>(
     let (mut written, mut degenerate, mut collapsed, mut done) = (0u64, 0u64, 0u64, 0u64);
     let mut bounds = Aabb::empty();
     for part in parts {
-        let matrix = to_file(&part.world, options);
-        let mirrored = part.world.matrix3.determinant() < 0.0;
+        let map = PartMap::new(part, options);
         for prim in &part.prims {
             for tri in prim.indices.as_chunks::<3>().0 {
                 done += 1;
                 if done % PROGRESS_EVERY == 0 && !progress(done) {
                     return Err(StlWriteError::Cancelled);
                 }
-                let at = |i: u32| prim.vertices.get(i as usize).map(|v| double(v.position));
-                let (Some(a), Some(b), Some(c)) = (at(tri[0]), at(tri[1]), at(tri[2])) else {
-                    degenerate += 1;
-                    continue;
-                };
-                if has_area(a, b, c).is_none() {
-                    degenerate += 1;
-                    continue;
-                }
-                let (b, c) = if mirrored { (c, b) } else { (b, c) };
-                // 最後に1回だけ単精度へ丸める。
-                let points = [a, b, c].map(|p| matrix.transform_point3(p).as_vec3());
-                if points.iter().any(|p| !p.is_finite()) {
-                    return Err(StlWriteError::CoordOutOfRange);
-                }
-                let [fa, fb, fc] = points.map(|p| p.as_dvec3());
-                let Some(normal) = has_area(fa, fb, fc) else {
-                    collapsed += 1;
-                    continue;
+                let (points, normal) = match map.face(prim, tri) {
+                    Face::Solid { points, normal } => (points, normal),
+                    Face::Degenerate => {
+                        degenerate += 1;
+                        continue;
+                    }
+                    Face::Collapsed => {
+                        collapsed += 1;
+                        continue;
+                    }
+                    Face::OutOfRange => return Err(StlWriteError::CoordOutOfRange),
                 };
                 if written == u64::from(u32::MAX) {
                     return Err(StlWriteError::TooManyTriangles);

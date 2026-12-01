@@ -467,6 +467,153 @@ fn selected_parts_only_and_hidden_parts_are_counted() {
     assert!(session.metrics.stl_inspect.is_some() && session.metrics.stl_write.is_some());
 }
 
+#[test]
+fn closed_is_judged_on_what_was_written_and_says_it_is_per_part() {
+    use model_reviewer::session::export_stl::result_lines;
+    use model_reviewer_core::gizmo::Trs;
+    use model_reviewer_core::shapes::ShapeKind;
+
+    let dir = scratch("closed");
+    let (mut session, _) = open_sample(&dir);
+    let selected = StlChoice {
+        selected_only: true,
+        ..MM_Z
+    };
+    // 足した立方体だけを書く。閉じている。結果の文は、部品ごとの検査だと分かる。
+    session.apply(Command::AddShape(ShapeKind::Cube));
+    export(&mut session, &dir.join("box.stl"), selected);
+    let copy = copy_of(&session).clone();
+    assert_eq!((copy.triangles, copy.open_parts), (12, 0));
+    let lines = result_lines(&copy, false);
+    assert!(
+        lines.contains(&"部品ごとに調べて、どれも閉じた形です".to_owned()),
+        "{lines:?}"
+    );
+
+    // 1軸をごく薄くつぶして、離れた所へ置く（画面からは倍率 0 にできないが、座標の丸めで
+    // 同じことが起きる）。横の面は書かれず、残るのは貼り合わさった表と裏。
+    session.apply(Command::CommitLocal(Trs {
+        translation: Vec3::new(0.0, 1000.0, 0.0),
+        scale: Vec3::new(1.0, 1.0e-20, 1.0),
+        ..Trs::default()
+    }));
+    assert!(
+        session.status_text.contains("確定しました"),
+        "{}",
+        session.status_text
+    );
+    export(&mut session, &dir.join("flat.stl"), selected);
+    let copy = copy_of(&session).clone();
+    assert_eq!((copy.triangles, copy.collapsed), (4, 8));
+    assert_eq!((copy.open_parts, copy.flat_parts), (1, 1));
+    let lines = result_lines(&copy, false);
+    assert!(
+        lines.contains(&"閉じていない部品が 1 個あります（厚みの無い部品 1 個）".to_owned()),
+        "{lines:?}"
+    );
+
+    // 文の組み立て。辺と面の数は、あるものだけを並べる。
+    let mixed = StlCopy {
+        open_parts: 1_200,
+        open_edges: 4_800,
+        repeated_faces: 2,
+        flat_parts: 0,
+        ..copy
+    };
+    assert!(
+        result_lines(&mixed, false).contains(
+            &"閉じていない部品が 1,200 個あります（すき間か重なりのある辺 4,800 本、重なった面 2 組）"
+                .to_owned()
+        ),
+        "{:?}",
+        result_lines(&mixed, false)
+    );
+}
+
+#[test]
+fn the_shape_check_shows_progress_and_can_be_cancelled() {
+    use model_reviewer::session::export_stl::StlProgress;
+    use model_reviewer::ui::status::stl_progress_label;
+
+    // 同じ三角形を 14 万枚持つ、部品1つの STL。検査の区切り（65,536 枚）を2回またぐ。
+    const COUNT: u32 = 140_000;
+    let dir = scratch("inspect-cancel");
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&COUNT.to_le_bytes());
+    let mut record = Vec::new();
+    for value in [
+        0.0f32, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ] {
+        record.extend_from_slice(&value.to_le_bytes());
+    }
+    record.extend_from_slice(&[0, 0]);
+    for _ in 0..COUNT {
+        bytes.extend_from_slice(&record);
+    }
+    let source = dir.join("many.stl");
+    std::fs::write(&source, bytes).unwrap();
+    let mut session = Session::default();
+    session.apply(Command::OpenModel(source));
+    pump_load(&mut session);
+    assert!(session.model.is_some(), "{}", session.status_text);
+
+    let (entered, release, wrote) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (seen, gate, reached) = (
+        Arc::clone(&entered),
+        Arc::clone(&release),
+        Arc::clone(&wrote),
+    );
+    session.set_export_hooks(ExportHooks {
+        inspecting: Some(Arc::new(move || {
+            seen.store(true, Ordering::Release);
+            while !gate.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        })),
+        before_write: Some(Arc::new(move || reached.store(true, Ordering::Release))),
+        ..ExportHooks::default()
+    });
+    let out = dir.join("out.stl");
+    session.apply(Command::ExportStl {
+        path: out.clone(),
+        choice: MM_Z,
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !entered.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    // 検査の途中。進み具合は「調べています」で、部品の中の進みが届いている。
+    let _ = session.poll_exporter();
+    let progress = session.stl_progress().unwrap();
+    assert!(progress.inspecting, "{progress:?}");
+    assert_eq!(progress.total, u64::from(COUNT));
+    assert!(
+        progress.done > 0 && progress.done < progress.total,
+        "{progress:?}"
+    );
+    assert!(stl_progress_label(progress).starts_with("STL の形を調べています "));
+    let writing = StlProgress {
+        inspecting: false,
+        done: 1,
+        total: 2,
+    };
+    assert_eq!(stl_progress_label(writing), "STL を書き出し中 50%");
+
+    // 検査の途中でやめる。書く段へ進まず、何も残らない。
+    session.apply(Command::CancelExport);
+    release.store(true, Ordering::Release);
+    pump_export(&mut session);
+    assert_eq!(session.status_text, CANCELLED);
+    assert!(!wrote.load(Ordering::Acquire), "検査の後の段まで進んだ");
+    assert!(!out.exists());
+    assert!(!has_tmp_files(&dir));
+}
+
 // ---- 小窓「書き出し」
 
 struct Probe {

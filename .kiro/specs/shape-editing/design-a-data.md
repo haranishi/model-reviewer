@@ -88,7 +88,7 @@ pub struct FrameParams { /* 今の項目 */
 | `nodes[i].triangles`・`extent`・`volume`・`closed`・`features` | 部品ごとの三角形の数、外形の大きさ、体積（閉じていなければ `null`）、閉じた形か、加工の一覧（段階A では空） |
 | `selection_dims.count` | 選んだ数。`extent` は選択全体の外形になる（1個のときは今と同じ値） |
 | `measure.mode`・`angle_deg`・`circle`・`error` | 計測の種類、角度、円の直径・中心・面の向き、値が決まらない理由の文 |
-| `export_copy` | 直近の STL の書き出しの結果（単位・向き・三角形の数・省いた数・すき間の辺の数・含めなかった部品の数）。無ければ `null` |
+| `export_copy` | 直近の STL の書き出しの結果（単位・向き・三角形の数・省いた数・閉じていない部品の数 `open_parts`・すき間か重なりのある辺の数 `open_edges`・重なった面の数 `repeated_faces`・厚みの無い部品の数 `flat_parts`・含めなかった部品の数）。無ければ `null` |
 - 体積と「閉じた形か」は、同じ描画の並びを持つ部品を1回だけ計算する。控えは、その書き出しの間だけ持つ。
 - `extent` は、部品そのもの（子を含まない）のワールドの外形の箱の大きさで、形状が無い部品は `null`。体積は、形状の体積に部品の拡大の行列式の絶対値を掛ける。
 - `selection_color` と `selection_texture` は、根の全部を数える。1個のときは今と同じ値になる。

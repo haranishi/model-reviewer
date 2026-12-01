@@ -8,9 +8,10 @@
 //! - 面積 0 の三角形と、渡す側が省いた三角形は数えるだけで、辺には入れない。
 //! - 控えは `budget_bytes` を超えて確保しない。同じ鍵は2件までしか持たず、入りきらない形状は
 //!   鍵で組に分けて、何回かに分けて調べる。結果は分け方によらない。
-//! - 厚みと体積は、辺が全部合った部品だけ、つながった塊ごとに見る（塊の頂点を基準にする）。
-//!   厚みの無い塊が1つでもあれば、部品は「厚みなし」。塊の表は控えとは別枠で、頂点 131,072 点
-//!   までしか持たない。それより頂点の多い部品は、部品全体をまとめて見る。
+//! - 厚みと体積は、辺が全部合った部品だけ、辺を共有する面でつながった塊ごとに見る（塊の中の
+//!   座標を基準にする。頂点1つだけで触れる面は別の塊）。厚みの無い塊が1つでもあれば、部品は
+//!   「厚みなし」。塊の表は控えとは別枠で、辺 393,216 本（閉じた形なら頂点 約131,072 点）
+//!   までしか持たない。それより辺の多い部品は、部品全体をまとめて見る。
 //! - 65,536 枚ごとに「続けるか」を聞く。偽が返ればやめる。
 //! - 直さない。調べるだけ。
 
@@ -188,16 +189,19 @@ fn spread(a: DVec3, b: DVec3, c: DVec3) -> f64 {
     a.x * (b.y * c.z + b.z * c.y) + a.y * (b.x * c.z + b.z * c.x) + a.z * (b.x * c.y + b.y * c.x)
 }
 
-/// 塊（辺でつながった面の集まり）ごとの判定で、覚える頂点の数の上限。1点につき約 70 バイトを
-/// 使うので、約 9 MiB。これより頂点の多い部品は、部品全体をまとめて判定する。
-const LUMP_VERTICES: usize = 1 << 17;
+/// 塊（辺でつながった面の集まり）ごとの判定で、覚える辺の数の上限。閉じた形の辺は頂点の
+/// 約3倍なので、頂点 約131,072 点ぶん。1本につき約 55 バイトを使うので、約 21 MiB。これより
+/// 辺の多い部品は、部品全体をまとめて判定する。
+const LUMP_EDGES: usize = 3 << 17;
 
 /// 塊ごとの体積。頂点を座標のビットで見分け、同じ面の頂点をつないでいく。
 #[derive(Default)]
 struct Lumps {
-    ids: HashMap<[u32; 3], u32>,
+    /// 辺（向きによらない鍵の上位 64 ビット）の番号。面は辺でつなぐ。頂点1つだけで触れる面は
+    /// 別の塊になる（頂点でつなぐと、板に一点で触れた立体の体積が、板の厚み 0 を隠す）。
+    ids: HashMap<u64, u32>,
     parent: Vec<u32>,
-    /// 頂点の座標。塊の代表の頂点の座標を、その塊の体積の計算の基準にする。
+    /// 辺の片方の端の座標。塊の代表の辺の座標を、その塊の体積の計算の基準にする。
     place: Vec<[f32; 3]>,
     six_volumes: Vec<f64>,
     six_scale: Vec<f64>,
@@ -212,19 +216,23 @@ impl Lumps {
         self.six_scale.clear();
     }
 
-    /// 頂点の番号。上限を超えたら `None`。
-    fn id(&mut self, point: [f32; 3]) -> Option<u32> {
-        let key = bits(point);
+    fn key(from: [f32; 3], to: [f32; 3]) -> u64 {
+        (edge_key(bits(from), bits(to)) >> 64) as u64
+    }
+
+    /// 辺の番号。上限を超えたら `None`。
+    fn id(&mut self, from: [f32; 3], to: [f32; 3]) -> Option<u32> {
+        let key = Self::key(from, to);
         if let Some(id) = self.ids.get(&key) {
             return Some(*id);
         }
-        if self.parent.len() >= LUMP_VERTICES {
+        if self.parent.len() >= LUMP_EDGES {
             return None;
         }
         let id = self.parent.len() as u32;
         self.ids.insert(key, id);
         self.parent.push(id);
-        self.place.push(point);
+        self.place.push(from);
         Some(id)
     }
 
@@ -258,7 +266,7 @@ pub struct Inspector {
 
 impl Inspector {
     /// `budget_bytes` は、辺と面の控えに使う量の上限（下限は鍵 64 件ぶんの 1,024 バイト）。
-    /// 塊ごとの判定の表は別枠で、頂点 131,072 点ぶん（約 9 MiB）までしか持たない。
+    /// 塊ごとの判定の表は別枠で、辺 393,216 本ぶん（約 21 MiB）までしか持たない。
     pub fn new(budget_bytes: usize) -> Self {
         Self {
             keys: Vec::new(),
@@ -268,7 +276,7 @@ impl Inspector {
     }
 
     /// 辺が全部合った部品を、塊ごとに調べ直す。返すのは「厚みの無い塊があるか」と、体積の6倍
-    /// （塊ごとに、その塊の頂点を基準にして足した値の和）。頂点が上限を超えたら内側が `None`
+    /// （塊ごとに、その塊の頂点を基準にして足した値の和）。辺が上限を超えたら内側が `None`
     /// （部品全体の値を使う）。`keep_going` が偽を返したら外側が `None`。
     fn by_lump(
         &mut self,
@@ -279,7 +287,7 @@ impl Inspector {
         let lumps = &mut self.lumps;
         lumps.clear();
         let (mut cancelled, mut too_many, mut seen) = (false, false, 0u64);
-        // 1回目: 同じ面の頂点をつなぐ。
+        // 1回目: 同じ面の辺をつなぐ（辺を共有する面どうしが同じ塊になる）。
         visit(&mut |face| {
             seen += 1;
             if seen.is_multiple_of(ASK_EVERY) && !keep_going(expected, expected) {
@@ -289,12 +297,14 @@ impl Inspector {
             let Some(points) = face.filter(|points| solid_corners(*points).is_some()) else {
                 return true;
             };
-            let [Some(a), Some(b), Some(c)] = points.map(|point| lumps.id(point)) else {
+            let [a, b, c] = points;
+            let (Some(ab), Some(bc), Some(ca)) = (lumps.id(a, b), lumps.id(b, c), lumps.id(c, a))
+            else {
                 too_many = true;
                 return false;
             };
-            lumps.join(a, b);
-            lumps.join(a, c);
+            lumps.join(ab, bc);
+            lumps.join(ab, ca);
             true
         });
         if cancelled {
@@ -318,7 +328,7 @@ impl Inspector {
             else {
                 return true;
             };
-            let Some(id) = lumps.ids.get(&bits(points[0])).copied() else {
+            let Some(id) = lumps.ids.get(&Lumps::key(points[0], points[1])).copied() else {
                 return true;
             };
             let root = lumps.find(id) as usize;

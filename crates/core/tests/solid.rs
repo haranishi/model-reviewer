@@ -183,6 +183,17 @@ fn thickness_and_volume_are_judged_for_each_connected_lump() {
         assert_eq!(report.volume, None);
     }
 
+    // 板が四面体に頂点1つだけで触れていても、同じ塊にしない（辺を共有する面だけをつなぐ。
+    // 直す前は頂点でつなぎ、四面体の体積が板の厚み 0 を隠して「閉じた形」と答えた）。
+    let touching = square.map(|[x, y, z]| [x - 4.0, y - 5.0, z - 1.0]);
+    assert_eq!(touching[2], [0.0; 3]);
+    let sheet = prim(&touching, &[0, 1, 2, 0, 2, 3, 1, 0, 3, 1, 3, 2]);
+    for order in [[&sheet, &near], [&near, &sheet]] {
+        let report = check(&order);
+        assert_eq!((report.open_edges, report.repeated_faces), (0, 0));
+        assert!(report.flat && !report.is_closed(), "{report:?}");
+    }
+
     // 細い四面体（1 m × 10 nm × 10 nm）。原点を先頭にしても、厚みがある
     // （直す前は、3辺の長さの積を目安にして「厚みなし」と答えた）。
     let thin = prim(

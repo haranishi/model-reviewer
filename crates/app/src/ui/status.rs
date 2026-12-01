@@ -106,16 +106,9 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                 if unit.clicked() {
                     out.push(command);
                 }
-                if let Some(distance) = crate::session::measure_distance(session) {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "距離 {}",
-                            session.units.format(distance, 4)
-                        ))
-                        .color(theme::WARNING)
-                        .strong(),
-                    )
-                    .on_hover_text("計測の2点の距離（保存されません）");
+                if let Some(text) = measure_value_text(session) {
+                    ui.label(egui::RichText::new(text).color(theme::WARNING).strong())
+                        .on_hover_text("計測の値（保存されません）");
                 }
                 let count = session.simplification_warnings().count() + session.textures.warning_count();
                 if count > 0 {
@@ -248,8 +241,8 @@ fn fixed_width(ui: &egui::Ui, session: &Session) -> f32 {
     if let SourceKind::Stl { up, .. } = session.source_kind {
         fixed += width(&stl_up_text(up), BUTTON_PAD);
     }
-    if let Some(distance) = crate::session::measure_distance(session) {
-        fixed += width(&format!("距離 {}", session.units.format(distance, 4)), 0.0);
+    if let Some(text) = measure_value_text(session) {
+        fixed += width(&text, 0.0);
     }
     if session.simplification_warnings().next().is_some() || session.textures.warning_count() > 0 {
         fixed += width("簡略表示 000 件", BUTTON_PAD);
@@ -369,6 +362,23 @@ pub fn display_unit_text(units: Units) -> String {
 /// STL の単位の仮定の文字（「STL = mm（仮定）」）。
 pub fn stl_unit_text(unit: UnitLabel) -> String {
     format!("STL = {}（仮定）", unit.suffix())
+}
+
+/// 状態欄の右に出す計測の値（「距離 …」「角度 …」「直径 …」）。値が決まっていなければ `None`。
+pub fn measure_value_text(session: &Session) -> Option<String> {
+    if let Some(distance) = crate::session::measure_distance(session) {
+        return Some(format!("距離 {}", session.units.format(distance, 4)));
+    }
+    if let Some(Ok(angle)) = crate::session::measure_angle(session) {
+        return Some(format!(
+            "角度 {}",
+            super::measure_panel::format_angle(angle)
+        ));
+    }
+    if let Some(Ok(circle)) = crate::session::measure_circle(session) {
+        return Some(format!("直径 {}", session.units.format(circle.diameter, 4)));
+    }
+    None
 }
 
 fn unit_button_text(session: &Session) -> String {

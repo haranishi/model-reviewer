@@ -62,7 +62,10 @@ pub use edit::{
 };
 pub use export::{NEW_EXPORT_NOTE, export_scene, note_ja, nothing_to_export, stl_export_note};
 pub use keys::{KeyConflict, KeysState};
-pub use measure::{delta as measure_delta, distance as measure_distance};
+pub use measure::{
+    angle as measure_angle, circle as measure_circle, delta as measure_delta,
+    distance as measure_distance, failure as measure_failure,
+};
 pub use notes::Draft;
 pub use open::TextureProgress;
 pub use pick::ray_hit;
@@ -769,6 +772,7 @@ impl Session {
             Command::DeleteSelected => edit::delete_selected(self),
             Command::ExportGlb(path) => export::export_glb(self, path),
             Command::ClearMeasure => measure::clear_measure(self),
+            Command::SetMeasureMode(mode) => measure::set_mode(self, mode),
             Command::SetUnit(unit) => measure::set_unit(self, unit),
             // 第3段階の分。中身は接合の作業で書く。
             Command::ViewHover { ndc } => snap::hover(self, ndc),

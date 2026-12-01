@@ -3,8 +3,9 @@
 use egui_kittest::Harness;
 use model_reviewer::command::UnitLabel;
 use model_reviewer::ui::measure_view::{
-    self, FADED_OPACITY, MarkShape, MeasureViewInput, SnapCandidate, SnapMarks, candidate_mark,
-    label_anchor, label_text, mark_shape, point_opacity,
+    self, FADED_OPACITY, FigurePoint, MarkShape, MeasureFigureInput, MeasureViewInput,
+    SnapCandidate, SnapMarks, candidate_mark, figure_label_anchor, figure_opacity, label_anchor,
+    label_text, mark_shape, point_opacity,
 };
 use model_reviewer_core::snap::SnapKind;
 
@@ -198,6 +199,92 @@ fn draws_candidates_and_faded_points_without_panicking() {
             harness.state_mut().input = input(vec![a], None, UnitLabel::Mm);
             harness.step();
         }
+    }
+}
+
+#[test]
+fn figure_fades_with_any_hidden_point_and_keeps_the_label_off_the_mark() {
+    let point = |x: f32, faded: bool| FigurePoint {
+        pos: egui::pos2(x, 100.0),
+        kind: SnapKind::Vertex,
+        faded,
+    };
+    let mut figure = MeasureFigureInput {
+        points: vec![point(40.0, false), point(160.0, false), point(260.0, false)],
+        ..MeasureFigureInput::default()
+    };
+    assert_eq!(figure_opacity(&figure), 1.0);
+    figure.points[2].faded = true;
+    assert_eq!(figure_opacity(&figure), FADED_OPACITY);
+    assert_eq!(figure_opacity(&MeasureFigureInput::default()), 1.0);
+    // 値の文字の箱は、基準の位置の右上にあり、点の印（半径5）に重ならない。
+    let at = egui::pos2(160.0, 100.0);
+    let size = egui::vec2(80.0, 24.0);
+    let rect = egui::Rect::from_center_size(figure_label_anchor(at, size), size);
+    assert!(
+        rect.left() > at.x + 5.0 && rect.bottom() < at.y - 5.0,
+        "{rect:?}"
+    );
+}
+
+#[test]
+fn draws_angle_and_circle_figures_without_panicking() {
+    let ring: Vec<[egui::Pos2; 2]> = (0..48)
+        .map(|i| {
+            let at = |k: i32| {
+                let t = std::f32::consts::TAU * k as f32 / 48.0;
+                egui::pos2(160.0 + 60.0 * t.cos(), 100.0 + 60.0 * t.sin())
+            };
+            [at(i), at(i + 1)]
+        })
+        .collect();
+    let point = |pos, kind, faded| FigurePoint { pos, kind, faded };
+    let cases = [
+        MeasureFigureInput::default(),
+        // 角度: 2本の線と値。1点が消えた側。
+        MeasureFigureInput {
+            points: vec![
+                point(egui::pos2(40.0, 150.0), SnapKind::Vertex, false),
+                point(egui::pos2(160.0, 100.0), SnapKind::Edge, true),
+                point(egui::pos2(260.0, 60.0), SnapKind::Face, false),
+            ],
+            segments: vec![
+                [egui::pos2(40.0, 150.0), egui::pos2(160.0, 100.0)],
+                [egui::pos2(160.0, 100.0), egui::pos2(260.0, 60.0)],
+            ],
+            center: None,
+            label: Some((egui::pos2(160.0, 100.0), "90.00°".to_owned())),
+        },
+        // 円: 輪と中心と値。
+        MeasureFigureInput {
+            points: vec![point(egui::pos2(220.0, 100.0), SnapKind::Vertex, false)],
+            segments: ring,
+            center: Some(egui::pos2(160.0, 100.0)),
+            label: Some((egui::pos2(160.0, 100.0), "直径 1.000 m".to_owned())),
+        },
+        // 有限でない値は描かない（落ちない）。
+        MeasureFigureInput {
+            points: vec![point(egui::pos2(f32::NAN, 1.0), SnapKind::Face, false)],
+            segments: vec![[egui::pos2(f32::INFINITY, 0.0), egui::pos2(1.0, 1.0)]],
+            center: Some(egui::pos2(f32::NAN, f32::NAN)),
+            label: Some((egui::pos2(f32::NAN, 0.0), "—".to_owned())),
+        },
+    ];
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(320.0, 200.0))
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .with_context_setup(|ctx| {
+            model_reviewer::fonts::install(ctx);
+            model_reviewer::theme::install(ctx);
+        })
+        .build_ui_state(
+            |ui, figure: &mut MeasureFigureInput| measure_view::show_figure(ui, figure),
+            MeasureFigureInput::default(),
+        );
+    for case in cases {
+        *harness.state_mut() = case;
+        harness.step();
     }
 }
 

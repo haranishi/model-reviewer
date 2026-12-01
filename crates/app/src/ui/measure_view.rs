@@ -178,6 +178,108 @@ pub fn show_with(ui: &mut egui::Ui, input: &MeasureViewInput, marks: &SnapMarks)
     paint_candidate(painter, marks);
 }
 
+/// 角度と円の図の点（画面の座標）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FigurePoint {
+    pub pos: egui::Pos2,
+    pub kind: SnapKind,
+    /// 断面で消えた側にあるか。
+    pub faded: bool,
+}
+
+/// 角度と円の図。線分（角度の2本の線と弧、円の輪）・置いた点・円の中心・値の文字。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeasureFigureInput {
+    pub points: Vec<FigurePoint>,
+    pub segments: Vec<[egui::Pos2; 2]>,
+    pub center: Option<egui::Pos2>,
+    /// 値の文字と、その基準の位置（角度は頂点、円は中心）。
+    pub label: Option<(egui::Pos2, String)>,
+}
+
+/// 図の線の不透明度。消えた側の点が1つでもあれば、線も薄く描く。
+pub fn figure_opacity(input: &MeasureFigureInput) -> f32 {
+    if input.points.iter().any(|point| point.faded) {
+        FADED_OPACITY
+    } else {
+        1.0
+    }
+}
+
+/// 値の文字の箱（中心）。基準の位置の右上へずらし、点の印に重ねない。
+pub fn figure_label_anchor(at: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
+    at + egui::vec2(
+        size.x * 0.5 + POINT_RADIUS + LABEL_GAP,
+        -(size.y * 0.5 + POINT_RADIUS + LABEL_GAP),
+    )
+}
+
+/// 角度と円の図を描く。線の描き方（暗い縁の上に明るい線）は距離の線と同じ。
+pub fn show_figure(ui: &mut egui::Ui, input: &MeasureFigureInput) {
+    let painter = ui.painter();
+    let halo = egui::Color32::from_black_alpha(170);
+    let opacity = figure_opacity(input);
+    let segments = || {
+        input
+            .segments
+            .iter()
+            .filter(|[a, b]| a.is_finite() && b.is_finite())
+    };
+    for segment in segments() {
+        painter.line_segment(
+            *segment,
+            egui::Stroke::new(LINE_WIDTH + HALO * 2.0, halo.gamma_multiply(opacity)),
+        );
+    }
+    for segment in segments() {
+        painter.line_segment(
+            *segment,
+            egui::Stroke::new(LINE_WIDTH, theme::WARNING.gamma_multiply(opacity)),
+        );
+    }
+    if let Some(center) = input.center.filter(|center| center.is_finite()) {
+        // 中心の印は十字（置いた点の印と形を変える）。
+        for offset in [egui::vec2(POINT_RADIUS, 0.0), egui::vec2(0.0, POINT_RADIUS)] {
+            painter.line_segment(
+                [center - offset, center + offset],
+                egui::Stroke::new(LINE_WIDTH + HALO, halo.gamma_multiply(opacity)),
+            );
+            painter.line_segment(
+                [center - offset, center + offset],
+                egui::Stroke::new(LINE_WIDTH, theme::WARNING.gamma_multiply(opacity)),
+            );
+        }
+    }
+    for point in input.points.iter().filter(|point| point.pos.is_finite()) {
+        let opacity = if point.faded { FADED_OPACITY } else { 1.0 };
+        paint_mark(
+            painter,
+            point.pos,
+            mark_shape(point.kind),
+            POINT_RADIUS,
+            theme::WARNING.gamma_multiply(opacity),
+            egui::Stroke::new(HALO, halo.gamma_multiply(opacity)),
+        );
+    }
+    if let Some((at, text)) = input.label.as_ref().filter(|(at, _)| at.is_finite()) {
+        let galley = painter.layout_no_wrap(
+            text.clone(),
+            egui::FontId::proportional(theme::BODY_SIZE),
+            theme::TEXT,
+        );
+        let size = galley.size() + egui::vec2(12.0, 6.0);
+        let rect = egui::Rect::from_center_size(figure_label_anchor(*at, size), size);
+        painter.rect(
+            rect,
+            4.0,
+            theme::PANEL_BG.gamma_multiply(0.94),
+            egui::Stroke::new(1.0, theme::WARNING),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.center() - galley.size() * 0.5, galley, theme::TEXT);
+    }
+}
+
 fn paint_candidate(painter: &egui::Painter, marks: &SnapMarks) {
     let (Some(candidate), Some((shape, name))) = (marks.candidate, candidate_mark(marks)) else {
         return;

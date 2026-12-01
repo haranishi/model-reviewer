@@ -11,6 +11,7 @@ use crate::keymap::{Action, Chord, Refusal};
 pub use model_reviewer_core::align::Anchor;
 pub use model_reviewer_core::camera::{Projection, ViewDir};
 pub use model_reviewer_core::gizmo::{Handle, Tool, Trs};
+pub use model_reviewer_core::measure::MeasureMode;
 pub use model_reviewer_core::section::{Axis, SectionPlane};
 pub use model_reviewer_core::shapes::ShapeKind;
 pub use model_reviewer_core::units::{UnitLabel, UpAxis};
@@ -171,6 +172,8 @@ pub enum Command {
 
     // ---- 第2段階：計測（session/measure.rs） ----
     ClearMeasure,
+    /// 計測の種類（距離・角度・円）を替える。置いた点は消える。履歴に入らない。
+    SetMeasureMode(MeasureMode),
     /// ファイルの単位（前提）を替える。GLB だけ。数値は換算しない。
     SetUnit(UnitLabel),
 

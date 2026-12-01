@@ -194,7 +194,12 @@ fn parts_panel(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                 }
                 if measuring(session) {
                     separator(ui);
-                    measure_panel::show(ui, &measure_panel_input(session), out);
+                    measure_panel::show_with(
+                        ui,
+                        &measure_panel_input(session),
+                        &measure_figure(session),
+                        out,
+                    );
                 }
             });
     }
@@ -213,9 +218,18 @@ fn measuring(session: &Session) -> bool {
     session.model.is_some() && session.tool == model_reviewer_core::gizmo::Tool::Measure
 }
 
-/// 「計測」に空ける高さ（見出し、説明の1行、距離・3つの差・2点の種類の6行）。
+/// 「計測」に空ける高さ（見出し、種類のボタン、説明の1行、距離・3つの差・2点の種類の6行）。
+/// 円は行が1つ多い（直径・中心の3つ・3点の種類の7行）。
 fn measure_height(session: &Session) -> f32 {
-    if measuring(session) { 196.0 } else { 0.0 }
+    use model_reviewer_core::measure::MeasureMode;
+    if !measuring(session) {
+        return 0.0;
+    }
+    let rows = match session.measurement.mode {
+        MeasureMode::Circle => 22.0,
+        _ => 0.0,
+    };
+    196.0 + measure_panel::MODE_HEIGHT + 6.0 + rows
 }
 
 /// 「計測」の入力。距離と差は、変形中なら動かしている部品と一緒に動いた値（3Dの線と同じ）。
@@ -235,6 +249,28 @@ pub fn measure_panel_input(session: &Session) -> measure_panel::MeasurePanelInpu
         points,
         kinds: session.measurement.kinds,
         units: session.units,
+    }
+}
+
+/// 「計測」の種類と、角度・円の分。値は、変形中なら動かしている部品と一緒に動いた値。
+pub fn measure_figure(session: &Session) -> measure_panel::MeasureFigure {
+    use model_reviewer_core::measure::{MeasureMode, angle_deg, circle_through};
+    let measurement = &session.measurement;
+    let mode = measurement.mode;
+    let three = match viewport::figure_worlds(session) {
+        [Some(a), Some(b), Some(c)] => Some((a, b, c)),
+        _ => None,
+    };
+    measure_panel::MeasureFigure {
+        mode,
+        points: measurement.placed().len() as u8,
+        third_kind: measurement.third.map(|(_, kind)| kind).unwrap_or_default(),
+        angle: three
+            .filter(|_| mode == MeasureMode::Angle)
+            .map(|(a, b, c)| angle_deg(a, b, c)),
+        circle: three
+            .filter(|_| mode == MeasureMode::Circle)
+            .map(|(a, b, c)| circle_through(a, b, c)),
     }
 }
 

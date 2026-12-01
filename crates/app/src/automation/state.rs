@@ -135,6 +135,17 @@ pub(in crate::automation) fn state_value(session: &Session) -> Value {
             "distance": crate::session::measure_distance(session).map(f64::from),
             "kinds": measure_kinds(session),
             "delta": crate::session::measure_delta(session).map(vec3_json),
+            // 段階A：種類と、角度・円。値が決まらないときは `error` に理由が入る。
+            "mode": measure_mode_name(session.measurement.mode),
+            "angle_deg": crate::session::measure_angle(session)
+                .and_then(Result::ok)
+                .map(f64::from),
+            "circle": crate::session::measure_circle(session).and_then(Result::ok).map(|circle| json!({
+                "diameter": f64::from(circle.diameter),
+                "center": vec3_json(circle.center),
+                "normal": vec3_json(circle.normal),
+            })),
+            "error": crate::session::measure_failure(session).map(|error| error.message()),
         },
         // 直近の STL の書き出し（渡すための写し）の結果。無ければ `null`。断られたときは理由だけが入る。
         "export_copy": session.export_copy.as_ref().map(|copy| json!({
@@ -318,13 +329,20 @@ fn dims_json(view: &crate::session::DimsView) -> Value {
 
 /// 置いた点の種類（置いた数だけ）。
 fn measure_kinds(session: &Session) -> Vec<&'static str> {
-    let measurement = &session.measurement;
-    [measurement.first, measurement.second]
-        .iter()
-        .zip(measurement.kinds)
-        .filter(|(point, _)| point.is_some())
+    let placed = session.measurement.placed();
+    placed
+        .into_iter()
         .map(|(_, kind)| snap_kind_name(kind))
         .collect()
+}
+
+fn measure_mode_name(mode: model_reviewer_core::measure::MeasureMode) -> &'static str {
+    use model_reviewer_core::measure::MeasureMode;
+    match mode {
+        MeasureMode::Distance => "distance",
+        MeasureMode::Angle => "angle",
+        MeasureMode::Circle => "circle",
+    }
 }
 
 fn snap_kind_name(kind: model_reviewer_core::snap::SnapKind) -> &'static str {

@@ -102,6 +102,9 @@ pub const STATUS_UNIT: &str = "status.unit";
 // 吸着（ui::toolrail）と計測のパネル（ui::measure_panel）。
 pub const MEASURE_SNAP: &str = "measure.snap";
 pub const MEASURE_CLEAR: &str = "measure.clear";
+pub const MEASURE_MODE_DISTANCE: &str = "measure.mode.distance";
+pub const MEASURE_MODE_ANGLE: &str = "measure.mode.angle";
+pub const MEASURE_MODE_CIRCLE: &str = "measure.mode.circle";
 // 断面（ui::viewbar・ui::section_bar・ui::section_view）。
 pub const VIEW_SECTION: &str = "view.section";
 pub const SECTION_AXIS_X: &str = "section.axis.x";

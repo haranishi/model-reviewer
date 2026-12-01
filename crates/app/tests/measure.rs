@@ -3,12 +3,16 @@
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
-use model_reviewer::command::{Command, Projection, Tool};
-use model_reviewer::session::{Session, measure_distance};
+use model_reviewer::command::{Command, MeasureMode, Projection, Tool};
+use model_reviewer::session::{
+    Session, measure_angle, measure_circle, measure_distance, measure_failure,
+};
 use model_reviewer_core::camera::OrbitCamera;
 use model_reviewer_core::gizmo::decompose;
 use model_reviewer_core::identity::{ModelIdentity, ModelRef};
-use model_reviewer_core::measure::{MeasurePoint, Measurement};
+use model_reviewer_core::measure::{
+    MeasureError, MeasurePoint, Measurement, angle_deg, circle_through,
+};
 use model_reviewer_core::pick::PickIndex;
 use model_reviewer_core::review::ReviewState;
 use model_reviewer_core::scene::{NodeId, SceneRead};
@@ -221,6 +225,151 @@ fn orthographic_gives_the_same_distance_as_perspective() {
             );
         }
     }
+}
+
+/// 表面に当たる3点目。
+const C: Vec2 = Vec2::new(-0.2, -0.15);
+
+#[test]
+fn angle_and_circle_take_three_clicks_and_the_fourth_starts_over() {
+    let mut session = sample_session();
+    session.apply(Command::SetTool(Tool::Measure));
+    for mode in [MeasureMode::Angle, MeasureMode::Circle] {
+        session.apply(Command::ViewClick { ndc: A });
+        session.apply(Command::SetMeasureMode(mode));
+        assert!(
+            session.measurement.placed().is_empty(),
+            "種類を替えると点が消える"
+        );
+        assert_eq!(session.measurement.mode, mode);
+        session.apply(Command::ViewClick { ndc: A });
+        assert_eq!(session.status_text, "計測: あと2点をクリック");
+        session.apply(Command::ViewClick { ndc: B });
+        assert_eq!(session.status_text, "計測: あと1点をクリック");
+        assert_eq!(measure_distance(&session), None, "距離は出さない");
+        assert_eq!(model_reviewer::session::measure_delta(&session), None);
+        assert_eq!(measure_angle(&session), None);
+        assert_eq!(measure_circle(&session), None);
+        session.apply(Command::ViewClick { ndc: C });
+        let points = world_points(&session);
+        assert_eq!(points.len(), 3, "3点目: {}", session.status_text);
+        assert!(session.status_text.is_empty(), "{}", session.status_text);
+        // 値は、置いた3点のワールドの位置から計算した値と同じ。
+        match mode {
+            MeasureMode::Angle => {
+                let angle = measure_angle(&session).unwrap().unwrap();
+                let expected = angle_deg(points[0], points[1], points[2]).unwrap();
+                assert_eq!(angle, expected);
+                assert!(angle > 0.0 && angle < 180.0, "{angle}");
+                assert_eq!(measure_circle(&session), None);
+            }
+            _ => {
+                let circle = measure_circle(&session).unwrap().unwrap();
+                let expected = circle_through(points[0], points[1], points[2]).unwrap();
+                assert_eq!(circle, expected);
+                for p in &points {
+                    let radius = p.distance(circle.center);
+                    assert!((radius * 2.0 - circle.diameter).abs() < 1.0e-4);
+                }
+                assert_eq!(measure_angle(&session), None);
+            }
+        }
+        // 4回目のクリックは新しい計測の1点目。種類は残る。
+        session.apply(Command::ViewClick { ndc: B });
+        assert_eq!(session.measurement.placed().len(), 1);
+        assert_eq!(session.measurement.mode, mode);
+        // 消しても種類は残る。
+        session.apply(Command::ClearMeasure);
+        assert!(session.measurement.placed().is_empty());
+        assert_eq!(session.measurement.mode, mode);
+    }
+    assert!(session.history.is_empty(), "計測は履歴に入らない");
+    assert!(!session.has_unsaved(), "計測は未保存にしない");
+
+    // 距離へ戻すと、今までと同じ（2点で距離、3回目は新しい1点目）。
+    session.apply(Command::SetMeasureMode(MeasureMode::Distance));
+    let distance = measure(&mut session, A, B);
+    assert!(distance > 0.01);
+    session.apply(Command::ViewClick { ndc: C });
+    assert_eq!(session.measurement.placed().len(), 1);
+    assert_eq!(session.status_text, "計測: もう1点をクリック");
+}
+
+#[test]
+fn moving_a_part_changes_the_angle_and_circle_and_bad_points_give_a_reason() {
+    let mut session = sample_session();
+    session.apply(Command::SetTool(Tool::Measure));
+    let (base, lamp) = (NodeId(1), NodeId(11));
+    let key = |session: &Session, id: NodeId| session.doc.as_ref().unwrap().key(id).unwrap();
+    let place = |session: &mut Session, mode: MeasureMode, lamp_local: Vec3| {
+        session.apply(Command::SetMeasureMode(mode));
+        session.apply(Command::ClearMeasure);
+        let (base_key, lamp_key) = (key(session, base), key(session, lamp));
+        for (node, local) in [
+            (base_key, Vec3::new(0.3, 0.0, 0.0)),
+            (base_key, Vec3::new(0.0, 0.0, 0.2)),
+            (lamp_key, lamp_local),
+        ] {
+            session.measurement.push(MeasurePoint { node, local });
+        }
+    };
+    let shift = |session: &mut Session| {
+        session.apply(Command::Select(Some(lamp)));
+        let doc = session.doc.as_ref().unwrap();
+        let node = doc.node(lamp).unwrap();
+        let mut trs = decompose(&node.local).unwrap();
+        trs.translation += Vec3::new(0.4, 0.3, -0.2);
+        session.apply(Command::CommitLocal(trs));
+    };
+
+    place(&mut session, MeasureMode::Angle, Vec3::ZERO);
+    let before = measure_angle(&session).unwrap().unwrap();
+    shift(&mut session);
+    let after = measure_angle(&session).unwrap().unwrap();
+    assert!((after - before).abs() > 0.1, "{before} → {after}");
+    let points = world_points(&session);
+    assert_eq!(after, angle_deg(points[0], points[1], points[2]).unwrap());
+
+    place(&mut session, MeasureMode::Circle, Vec3::ZERO);
+    let before = measure_circle(&session).unwrap().unwrap();
+    shift(&mut session);
+    let after = measure_circle(&session).unwrap().unwrap();
+    assert!(
+        (after.diameter - before.diameter).abs() > 1.0e-3,
+        "{} → {}",
+        before.diameter,
+        after.diameter
+    );
+
+    // 3点目を1点目と同じ場所にすると、値を出さずに理由を出す。
+    for mode in [MeasureMode::Angle, MeasureMode::Circle] {
+        place(&mut session, mode, Vec3::ZERO);
+        session.measurement.third = session
+            .measurement
+            .first
+            .map(|point| (point, Default::default()));
+        assert_eq!(measure_failure(&session), Some(MeasureError::SamePlace));
+        assert!(measure_angle(&session).is_none_or(|angle| angle.is_err()));
+        assert!(measure_circle(&session).is_none_or(|circle| circle.is_err()));
+        // 一直線（1点目と2点目の先）。
+        let (first, second) = (
+            session.measurement.first.unwrap(),
+            session.measurement.second.unwrap(),
+        );
+        let beyond = MeasurePoint {
+            node: first.node,
+            local: first.local.lerp(second.local, 2.5),
+        };
+        session.measurement.third = Some((beyond, Default::default()));
+        assert_eq!(measure_failure(&session), Some(MeasureError::Collinear));
+    }
+    // 3点目の部品を削除すると計測が消える。種類は残る。
+    place(&mut session, MeasureMode::Circle, Vec3::ZERO);
+    session.apply(Command::Select(Some(lamp)));
+    session.apply(Command::DeleteSelected);
+    assert!(session.measurement.placed().is_empty());
+    assert_eq!(session.measurement.mode, MeasureMode::Circle);
+    assert_eq!(measure_failure(&session), None);
 }
 
 /// 文書を通した計測: 部品の行列を変えると、点が部品に付いて動く。

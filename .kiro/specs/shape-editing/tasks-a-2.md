@@ -28,7 +28,7 @@
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core align`、`cargo test -p model-reviewer --test align`、実機で `align-1`
   - _Boundary: `core/src/{align,lib}.rs`、`app/src/session/{align,mod}.rs`、`app/src/ui/{align,mod,ids}.rs`、`app/src/command.rs`、`app/e2e/`、`app/tests/`_ ／ _Depends: S3_ ／ _Requirements: 4.6, 4.7_
 
-- [ ] 4. STL で渡す・角度と円を測る
+- [x] 4. STL で渡す・角度と円を測る
 - [x] 4.1 X1 閉じた形の検査と、STL を書く処理（[design-a-stl.md](design-a-stl.md) の「書くもの」「同じバイト列」「検査」）
   - 済み（2026-12-01）: 全 974 件（`core/tests/solid.rs` 6、`stl/tests/write.rs` 8、`error.rs` 1）。GPU の 70 件と、自動操作 40 本（既存 35 本を含む）も通した。書く前の確かめ（`survey`）は、形状の外形の8つの角で座標の上限を見る。進み具合は 65,536 枚ごとに知らせ、偽が返ればやめる。試験名は目安から変えたものがある（`removing_one_triangle_leaves_three_open_edges`、`zero_area_triangles_are_left_out_and_counted` など）
   - `core::solid`（辺の向きの差、体積、作業領域の上限）と `stl::write`（換算、面の向き、鏡写し、面積 0 の除外、ヘッダ、数の書き戻し）。画面にはつながない
@@ -47,7 +47,8 @@
   - 追加する試験: 単体は `app/src/automation/tests.rs` に `dump_state_has_part_geometry`（立方体の体積、平面は閉じていない）、`shared_draw_lists_are_inspected_once`、`lazy_counters_stay_zero_without_use`。自動操作は `smoke`・`flow-1` の `report.json` で5項目が 0
   - 確かめる: 共通4つ、`cargo test -p model-reviewer automation`、実機で `smoke`・`flow-1`→`flow-2`・`heavy-inspect`（状態を書く手順の時間が桁で変わらない）
   - _Boundary: `app/src/automation*`、`app/src/metrics.rs`、`app/src/gpu_view.rs`、`app/tests/`_ ／ _Depends: X2_ ／ _Requirements: 1.5, 2.5_
-- [ ] 4.4 Q1 角度と円の計測（[design-a-ui.md](design-a-ui.md) の「角度と円」）
+- [x] 4.4 Q1 角度と円の計測（[design-a-ui.md](design-a-ui.md) の「角度と円」）
+  - 済み（2026-12-01）: 全 998 件（`core/src/measure.rs` 6、`measure.rs` 2、`measure_panel.rs` 3、`measure_view.rs` 2）。実機で `measure-2`（角度 90.00°、一直線の理由、直径 1 → 2）と既存の `measure-1`・`inspect-1`・`guide-03-measure`・`guide-04-section`・`view-1` が成功。画像で2本の線と弧、輪と中心の印、値の文字を確かめた。設計へ足した点は [design-a-ui.md](design-a-ui.md) の「実装で決めた点」。`measure-2` の一直線は、立方体の同じ辺に吸着した3点で作る（順は 角度 → 一直線 → 円 → 拡大）
   - `MeasureMode`、3点目、`angle_deg`・`circle_through`、種類のボタン、値と理由の文、3D ビューの線・弧・輪、状態の `measure.mode`・`angle_deg`・`circle`
   - 追加する試験: 単体は `core/src/measure.rs` の中に直角・正三角形・既知の円・一直線・同じ場所、`app/tests/{measure,measure_panel,measure_view}.rs` に種類の切り替え・4回目のクリック・部品を動かすと値が変わること・距離の計測が今と同じこと。自動操作は `measure-2.json`（新規）
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core measure`、`cargo test -p model-reviewer --test measure --test measure_panel --test measure_view`、実機で `measure-2` と既存の `measure-1`・`inspect-1`

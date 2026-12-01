@@ -53,6 +53,7 @@ pub(in crate::automation) fn load_script(script: &Path, out: &Path) -> Result<Sc
         inject_pending: false,
         staged: Vec::new(),
         waiting_note: None,
+        waited_export: false,
         settling: None,
         focus_seen: false,
         sample_waited: 0,

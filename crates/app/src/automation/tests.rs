@@ -1014,6 +1014,80 @@ fn kittest_runs_dump_assert_and_quit() {
 }
 
 #[test]
+fn quit_and_the_end_of_a_script_wait_for_a_running_export() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    let _guard = exit_lock();
+    for tail in [r#",{"op":"quit"}"#, ""] {
+        let dir = scratch("quit-waits");
+        let out = dir.join("out");
+        fs::write(dir.join("model.glb"), model_reviewer_testdata::sample_glb()).unwrap();
+        let script = dir.join("steps.json");
+        let steps = format!(
+            r#"{{"steps":[{{"op":"open_model","path":"model.glb"}},{{"op":"wait_idle"}},{{"op":"export_stl","path":"copy.stl"}}{tail}]}}"#
+        );
+        fs::write(&script, steps).unwrap();
+        let launch = parse_args([
+            "model-reviewer",
+            "--script",
+            script.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .unwrap();
+        // 書く段の手前で、書き出しのスレッドを止めておく。
+        let release = Arc::new(AtomicBool::new(false));
+        let gate = Arc::clone(&release);
+        let hooks = crate::exporter::ExportHooks {
+            before_write: Some(Arc::new(move || {
+                while !gate.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })),
+            ..Default::default()
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_max_steps(8)
+            .build_eframe(|cc| {
+                let mut app = crate::App::new(cc, launch);
+                app.session_mut().set_export_hooks(hooks);
+                app
+            });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !harness.state().session().is_exporting() {
+            assert!(Instant::now() < deadline, "書き出しが始まらない");
+            harness.run_steps(1);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // 書き出しの途中では終わらない（前は、始めた時点で成功にして閉じた）。
+        for _ in 0..6 {
+            harness.run_steps(1);
+        }
+        assert!(
+            !out.join("report.json").exists(),
+            "{tail:?}: 書き出しの途中で終わった"
+        );
+        assert!(harness.state().session().is_exporting());
+        release.store(true, Ordering::Release);
+        while !out.join("report.json").exists() {
+            assert!(Instant::now() < deadline, "終わらない");
+            harness.run_steps(1);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let report: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("report.json")).unwrap()).unwrap();
+        assert_eq!(report["ok"], true, "{report}");
+        assert!(out.join("copy.stl").is_file(), "{tail:?}");
+        drop(harness);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn sample_waits_frames_and_lands_in_the_report() {
     let _guard = exit_lock();
     let dir = scratch("sample");

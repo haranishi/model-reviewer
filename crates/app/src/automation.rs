@@ -306,6 +306,8 @@ struct ScriptRun {
     inject_pending: bool,
     staged: Vec<egui::Event>,
     waiting_note: Option<String>,
+    /// `quit` か手順の終わりで、進んでいる書き出しを待った。
+    waited_export: bool,
     /// `click_widget` が前の回に見た部品の位置。
     settling: Option<egui::Rect>,
     /// `type_text` が前の回に入力位置を見たか。
@@ -548,7 +550,12 @@ impl Automation {
                 .as_ref()
                 .is_some_and(|run| run.index >= run.steps.len())
             {
-                self.succeed(session);
+                // 手順の終わりも `quit` と同じ。書き出しの途中では終わらない。
+                match self.wait_for_export(session) {
+                    Ok(true) => {}
+                    Ok(false) => self.succeed(session),
+                    Err(err) => self.fail(session, err),
+                }
                 return;
             }
             self.arm_clock();
@@ -848,6 +855,11 @@ impl Automation {
                 self.mark_ok();
             }
             Op::Quit => {
+                // 書き出しの途中で閉じない（保存先ができない・一時ファイルが残る）。終わるか、
+                // やめた後始末が済むまで待つ。
+                if self.wait_for_export(session)? {
+                    return Ok(());
+                }
                 self.mark_ok();
                 self.finish(session, true);
             }
@@ -1054,6 +1066,31 @@ impl Automation {
 
     fn succeed(&mut self, session: &Session) {
         self.finish(session, cfg!(target_os = "macos"));
+    }
+
+    /// 書き出しが進んでいる間は真を返し、次のフレームでもう一度見る。待った書き出しが失敗で
+    /// 終わっていたら、理由を返す（始めた時点で成功にした手順を、成功のまま終わらせない）。
+    fn wait_for_export(&mut self, session: &Session) -> Result<bool, String> {
+        if session.is_exporting() {
+            self.note("書き出しが終わるのを待っています");
+            if let Some(run) = &mut self.run {
+                run.waited_export = true;
+            }
+            return Ok(true);
+        }
+        let waited = self
+            .run
+            .as_mut()
+            .is_some_and(|run| std::mem::take(&mut run.waited_export));
+        if waited {
+            let failure = session
+                .export_error()
+                .or(session.export_copy_error.as_deref());
+            if let Some(message) = failure {
+                return Err(format!("書き出しに失敗しました: {message}"));
+            }
+        }
+        Ok(false)
     }
 
     fn finish(&mut self, session: &Session, force_close: bool) {

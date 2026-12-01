@@ -27,17 +27,18 @@
 - 文書とコードに、個人名・メール・ホームの絶対パス・作業に使った道具の名前を書かない。画面の言葉は日本語にする。
 
 - [ ] 0. 測る土台
-- [ ] 0.1 M1 測る道具と、0.1.0 の測り直し（[design-a-lightness.md](design-a-lightness.md) の「足りない道具」）
-  - `scripts/measure/{launch,collect,compare}.py` と、測るための手順 `measure-open.json`・`measure-empty.json`・`measure-new.json`。0.1.0 にもある手順の種類だけで書く
-  - タグ `v0.1.0` を別のフォルダでビルドし、L1〜L9 を5回ずつ測る。機械・OS・条件・回数と値を `docs/measurements.md` に足す（100 行を越えるなら分ける）。測れなかった値は「未測定」と書く
-  - 追加する試験: `scripts/measure/selftest.py`（中央値、比の判定、上限を越えたときの終了コードを、置いた JSON で確かめる）。Rust のコードは変えない
-  - 確かめる: 共通4つ、`python3 scripts/measure/selftest.py`、`python3 scripts/measure/launch.py --help`、実機で `launch.py` を見本に対して1回
-  - _Boundary: `scripts/measure/`、`crates/app/e2e/measure-*.json`、`docs/measurements.md`、`docs/verify.md`_ ／ _Depends: なし_ ／ _Requirements: 1.1, 1.2, 1.10_
-- [ ] 0.2 M2 配布物の大きさの判定（同じ文書の「配布物の大きさ」）
+- [x] 0.1 M1 測る道具と、0.1.0 の測り直し（[design-a-lightness.md](design-a-lightness.md) の「足りない道具」）
+  - 道具は Rust で書く（2026-12-01 に変更。残す道具を Rust 以外の言語で増やさない決まり）: `crates/app/examples/measure.rs`（`plan`・`launch`・`script`・`collect`・`compare`・`tally`）と、測るための手順 `measure-open.json`・`measure-empty.json`・`measure-new.json`・`measure-orbit.json`、一覧 `crates/app/examples/measure-plan.json`。0.1.0 にもある手順の種類だけで書く
+  - タグ `v0.1.0` を別のフォルダでビルドし、L1〜L9 を5回ずつ測る。機械・OS・条件・回数と値を `docs/measurements-lightness.md` に書く。測れなかった値は「未測定」と書く
+  - 追加する試験: 同じファイルの中の自己試験（中央値、比の判定、上限を越えたときの結果を、置いた JSON で確かめる）。`cargo test` が流す
+  - 確かめる: 共通4つ、実機で `measure launch` を見本に対して1回
+  - 済み（2026-12-01）: 自己試験 10 件、0.1.0 を一覧どおり5回ずつ測定。公開していない机の見本と重いモデルは未測定（素材が無い）
+  - _Boundary: `crates/app/examples/measure.rs`、`crates/app/Cargo.toml`（example の宣言だけ）、`crates/app/e2e/measure-*.json`、`docs/measurements*.md`、`docs/verify.md`_ ／ _Depends: なし_ ／ _Requirements: 1.1, 1.2, 1.10_
+- [x] 0.2 M2 配布物の大きさの判定（同じ文書の「配布物の大きさ」）
   - `scripts/release/size-baseline.json`（0.1.0 の3つの配布物のバイト数と、段階ごとの倍率）。`package.py` が上限を越えたら失敗で止まる。配布の CI がこの判定を通る
-  - 0.1.0 のバイト数は公開版のファイルから取る。取れなければ、作業を止めて伝える（推定の値を置かない）
-  - 追加する試験: `scripts/release/selftest_size.py`（上限ちょうどは通り、1 バイト越えると失敗）
-  - 確かめる: 共通4つ、`python3 scripts/release/selftest_size.py`、`docs/build.md` の手元の配布物の手順を1回
+  - 0.1.0 のバイト数は公開版のリリースから取った値（2026-12-01。依頼者から受け取った）
+  - 追加する試験: `python3 scripts/release/package.py --selftest`（上限ちょうどは通り、1 バイト越えると失敗。新しい `.py` は足さない）
+  - 確かめる: 共通4つ、`python3 scripts/release/package.py --selftest`。手元の配布物の手順は F2 で行う
   - _Boundary: `scripts/release/`、`.github/workflows/release.yml`、`docs/build.md`_ ／ _Depends: なし_ ／ _Requirements: 1.4, 1.11_
 
 - [ ] 1. 型

@@ -284,6 +284,19 @@ impl Args {
     }
 }
 
+/// 合図の状態ファイルが書き終わっているか。時計は、名前が現れた時ではなく、ここで止める。
+/// 0.1.0 はファイルを作ってから中身を書き、今の版は書き終えてから名前を替えるので、名前が
+/// 現れた時点では、2つの版で含まれる仕事が違う。状態の JSON は、字下げの無い閉じ括弧と改行で
+/// 終わる（途中の閉じ括弧には必ず字下げがある）。
+fn ready_complete(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut tail = [0u8; 3];
+    file.seek(SeekFrom::End(-3)).is_ok() && file.read_exact(&mut tail).is_ok() && &tail == b"\n}\n"
+}
+
 fn launch(args: &Args) -> Result<(), String> {
     let bin = fs::canonicalize(args.one("bin")?).map_err(|err| format!("--bin: {err}"))?;
     let kind = args.one("kind")?;
@@ -328,7 +341,7 @@ fn launch(args: &Args) -> Result<(), String> {
             .spawn()
             .map_err(|err| format!("起動できません: {err}"))?;
         let elapsed = loop {
-            if ready.exists() {
+            if ready_complete(&ready) {
                 break started.elapsed();
             }
             if let Ok(Some(status)) = child.try_wait() {
@@ -729,6 +742,27 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_signal_needs_the_whole_state_file() {
+        let dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/measure-ready-signal");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ready.json");
+        let _ = fs::remove_file(&path);
+        assert!(!ready_complete(&path));
+        // 0.1.0 はファイルを作ってから中身を書く。途中の閉じ括弧は字下げつきなので、合図にしない。
+        fs::write(&path, "").unwrap();
+        assert!(!ready_complete(&path));
+        fs::write(
+            &path,
+            "{\n  \"nodes\": [\n    {\n      \"closed\": true\n    }\n",
+        )
+        .unwrap();
+        assert!(!ready_complete(&path));
+        fs::write(&path, "{\n  \"nodes\": []\n}\n").unwrap();
+        assert!(ready_complete(&path));
+    }
 
     #[test]
     fn median_of_odd_even_and_empty() {

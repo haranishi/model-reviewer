@@ -582,6 +582,13 @@ fn parts_driven_by_bones_or_animation_keep_their_parent() {
         Command::Ungroup,
         "骨やアニメーションで動く部品",
     );
+    // 動く部品の中へ入れると、その動きを新しく継ぐ（書き出した GLB の再生で一緒に動く）。断る。
+    session.apply(Command::Select(None));
+    refused(
+        &mut session,
+        move_into(hand, Some(arm)),
+        "「hand」は移せません。骨やアニメーションで動く部品の中と外をまたぐと",
+    );
     // 替えられない部品を含む部分木ごと動かすのは、中の親子が変わらないので通る。
     // ここでは、替えられる部品（hand）を別の親へ移す。
     session.apply(Command::Select(None));

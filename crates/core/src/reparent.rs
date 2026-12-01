@@ -30,6 +30,8 @@ pub enum Refusal {
     ZeroScaleParent { name: Arc<str> },
     /// スキンを持つ・骨である・アニメーションの対象である。
     FixedParent { name: Arc<str> },
+    /// 移すと、祖先（骨・アニメーションの対象）から継ぐ動きが変わる。
+    InheritedMotion { name: Arc<str> },
     /// ばらす対象が形状を持つ。
     HasShape { name: Arc<str> },
     /// ばらす対象に子が無い。
@@ -52,6 +54,9 @@ impl Refusal {
             Self::FixedParent { name } => {
                 format!("「{name}」は骨やアニメーションで動く部品なので、親を替えられません")
             }
+            Self::InheritedMotion { name } => format!(
+                "「{name}」は移せません。骨やアニメーションで動く部品の中と外をまたぐと、再生したときの動きが変わります"
+            ),
             Self::HasShape { name } => format!("「{name}」は形を持つ部品なので、ばらせません"),
             Self::NoChildren { name } => {
                 format!("「{name}」には中の部品が無いので、ばらせません")
@@ -77,6 +82,21 @@ pub fn is_fixed(doc: &Document, node: &DocNode) -> bool {
         .any(|file| fixed.binary_search(&file).is_ok())
 }
 
+/// `from`（その部品自身を含む）から上へたどって、最初に当たる「親を替えられないノード」。
+/// その下の部品は、この祖先の動き（骨の姿勢・アニメーション）を継ぐ。付け替えの前後でこれが
+/// 同じなら、継ぐ動きは変わらない（間の部品は動かず、移した後の `local` が差を打ち消す）。
+fn motion_source(doc: &Document, from: Option<NodeId>) -> Option<NodeId> {
+    let mut at = from;
+    while let Some(id) = at {
+        let node = doc.node(id)?;
+        if is_fixed(doc, node) {
+            return Some(id);
+        }
+        at = node.parent;
+    }
+    None
+}
+
 /// `roots`（番号の昇順で、互いに重ならない部分木の根）を、`parent` の子（`None` は最上位）へ
 /// 移すときの並び。`from_at` はいまの文書での番号。文書は変えない。
 ///
@@ -94,6 +114,13 @@ pub fn into_parent(
         None => None,
     };
     let target_world = target.map_or(Affine3A::IDENTITY, |node| node.world);
+    // 動く祖先を持てるのは、開いたファイルに骨かアニメーションがあるときだけ。
+    let motion = !doc.base().source.fixed_parents.is_empty();
+    let target_motion = if motion {
+        motion_source(doc, parent)
+    } else {
+        None
+    };
     // 逆行列は、要るときに1回だけ作る。
     let mut inverse: Option<DAffine3> = None;
     let mut moved = Vec::with_capacity(roots.len());
@@ -106,6 +133,11 @@ pub fn into_parent(
         }
         if is_fixed(doc, node) {
             return Err(Refusal::FixedParent {
+                name: Arc::clone(&node.name),
+            });
+        }
+        if motion && node.parent != parent && motion_source(doc, node.parent) != target_motion {
+            return Err(Refusal::InheritedMotion {
                 name: Arc::clone(&node.name),
             });
         }
@@ -491,8 +523,30 @@ mod tests {
             into_parent(&doc, &[NodeId(1)], None),
             Err(Refusal::FixedParent { name: name("脚") })
         );
-        // 子孫は移せる（部分木の中の関係は変わらない）。
-        assert!(into_parent(&doc, &[NodeId(2)], None).is_ok());
+        // 子孫は、同じ「動く祖先」の下でなら移せる。外へ出すと、継いでいた動きが無くなる。
+        assert_eq!(
+            into_parent(&doc, &[NodeId(2)], None),
+            Err(Refusal::InheritedMotion { name: name("先") })
+        );
+        assert_eq!(
+            into_parent(&doc, &[NodeId(2)], Some(NodeId(0))),
+            Err(Refusal::InheritedMotion { name: name("先") })
+        );
+        // 外から中へ入れると、動きを新しく継ぐ。これも断る（動く部品の子孫の中へも）。
+        assert_eq!(
+            into_parent(&doc, &[NodeId(8)], Some(NodeId(1))),
+            Err(Refusal::InheritedMotion {
+                name: name("斜め")
+            })
+        );
+        assert_eq!(
+            into_parent(&doc, &[NodeId(8)], Some(NodeId(2))),
+            Err(Refusal::InheritedMotion {
+                name: name("斜め")
+            })
+        );
+        // 動く部品を含まない所どうしは、今までどおり移せる。
+        assert!(into_parent(&doc, &[NodeId(6)], None).is_ok());
         // 祖先を移すのもよい（替えられない部品の親は変わらない）。
         assert!(into_parent(&doc, &[NodeId(0)], Some(NodeId(8))).is_ok());
         // ばらすと子の親が替わるので、子が替えられないなら断る。

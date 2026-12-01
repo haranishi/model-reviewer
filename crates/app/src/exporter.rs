@@ -528,9 +528,19 @@ impl TempFile {
     /// 書き出しの確定。保存先を選んだときに無かったなら、在るファイルを置き換えない方法で
     /// 名前を付ける。在ったなら、そのときの版のままであることを確かめてから置き換える。
     pub(crate) fn commit(
+        self,
+        destination: &Path,
+        approved: &Approved,
+    ) -> Result<(), ExportFailure> {
+        self.commit_with(destination, approved, &Approved::read)
+    }
+
+    /// `commit` の本体。`look` は保存先の見方（試験が、識別の取れない保存先を作るために替える）。
+    pub(crate) fn commit_with(
         mut self,
         destination: &Path,
         approved: &Approved,
+        look: &dyn Fn(&Path) -> Result<Approved, String>,
     ) -> Result<(), ExportFailure> {
         let failed = |err: io::Error| {
             ExportFailure::Io(format!(
@@ -538,8 +548,10 @@ impl TempFile {
                 loader::io_error_ja(&err)
             ))
         };
-        if let Some(stamp) = approved.stamp() {
-            if FileStamp::read(destination).as_ref() != Some(stamp) {
+        if !approved.was_absent() {
+            // 選んだ既存のファイル。版（識別・大きさ・更新時刻）が同じなら置き換える。確かめと
+            // 付け替えは別の操作なので、その間に書き換えられたファイルは守れない。
+            if !approved.still_holds(destination, look) {
                 return Err(ExportFailure::DestinationChanged);
             }
             fs::rename(&self.path, destination).map_err(failed)?;

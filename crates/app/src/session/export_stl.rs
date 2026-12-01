@@ -150,6 +150,15 @@ pub(super) fn export_stl(session: &mut Session, path: PathBuf, choice: StlChoice
     session.export_panel = false;
     session.export_copy = None;
     session.export_copy_error = None;
+    // 保存先の様子は、選んだ直後（部品を列挙する前）に記録する。列挙の間にほかのアプリが作った
+    // ファイルを、上書きを承認したものとして扱わない。通常のファイルでない保存先はここで断る。
+    let approved = match crate::exporter::Approved::read(&path) {
+        Ok(approved) => approved,
+        Err(reason) => {
+            refuse(session, reason);
+            return;
+        }
+    };
     // メモリの増え方は、部品の表を作る前から数える。
     let start_mem = crate::metrics::sample_memory();
     let Some(picked) = pick_parts(session, choice.selected_only) else {
@@ -169,7 +178,7 @@ pub(super) fn export_stl(session: &mut Session, path: PathBuf, choice: StlChoice
         return;
     };
     let request = StlRequest {
-        approved: crate::exporter::Approved::read(&path),
+        approved,
         target: path,
         forbidden: session.opened_files.clone(),
         working: session.working_files(),

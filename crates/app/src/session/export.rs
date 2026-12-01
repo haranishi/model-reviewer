@@ -175,6 +175,18 @@ pub(super) fn export_glb(session: &mut Session, path: PathBuf) {
         refuse_empty(session);
         return;
     }
+    // 保存先の様子は、部品の表を写す前に記録する（写している間にできたファイルを、選んだときに
+    // 在ったものとして扱わない）。通常のファイルでない保存先は、ここで断る。
+    let approved = match exporter::Approved::read(&path) {
+        Ok(approved) => approved,
+        Err(message) => {
+            session.export_error = Some(message.clone());
+            session.export_failed = true;
+            session.status_text = "書き出せません".to_owned();
+            session.dialog = Some(failure_dialog("書き出せません", message));
+            return;
+        }
+    };
     // 新規の文書には土台のファイルが無い。土台の場所と識別は使わない（`ExportBase::Empty`）。
     let base = match (session.model_ref.as_ref(), session.source_kind) {
         (Some(model_ref), _) => Some((model_ref.path.clone(), model_ref.identity.clone())),
@@ -192,7 +204,7 @@ pub(super) fn export_glb(session: &mut Session, path: PathBuf) {
     let request = ExportRequest {
         base_path,
         base_identity,
-        approved: exporter::Approved::read(&path),
+        approved,
         target: path,
         scene: export_scene(doc),
         forbidden: session.opened_files.clone(),

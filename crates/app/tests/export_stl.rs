@@ -790,6 +790,36 @@ fn panel_opens_from_the_command_and_remembers_unit_and_up() {
 }
 
 /// 保存先を選んだ後で、保存先にほかの誰かがファイルを作った・書き換えたときは、上書きしない。
+/// 保存先は通常のファイルだけ。書き手のいないパイプ（とそれを指すリンク）・フォルダ・切れた
+/// リンクは、開かずに断る（開くと、書き手を待って画面ごと止まる）。GLB の書き出しも同じ。
+#[cfg(unix)]
+#[test]
+fn destinations_that_are_not_regular_files_are_refused_without_waiting() {
+    let dir = scratch("stl-not-regular");
+    let (mut session, _) = open_sample(&dir);
+    let fifo = dir.join("pipe.stl");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.is_ok_and(|status| status.success()), "mkfifo");
+    let link = dir.join("link.stl");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+    let dangling = dir.join("dangling.stl");
+    std::os::unix::fs::symlink(dir.join("nowhere.stl"), &dangling).unwrap();
+    let folder = dir.join("folder.stl");
+    std::fs::create_dir(&folder).unwrap();
+    for target in [&fifo, &link, &dangling, &folder] {
+        export(&mut session, target, MM_Z);
+        assert!(session.export_copy.is_none(), "{target:?}");
+        let reason = session.export_copy_error.clone().unwrap();
+        assert!(reason.contains("通常のファイルではありません"), "{reason}");
+        session.apply(Command::ExportGlb(target.clone()));
+        pump_export(&mut session);
+        let reason = session.export_error().unwrap_or_default().to_owned();
+        assert!(reason.contains("通常のファイルではありません"), "{reason}");
+    }
+    assert!(std::fs::symlink_metadata(&dangling).unwrap().is_symlink());
+    assert!(!has_tmp_files(&dir));
+}
+
 #[test]
 fn files_that_appear_or_change_after_the_choice_are_kept() {
     let dir = scratch("late");

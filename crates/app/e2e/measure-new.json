@@ -1,0 +1,9 @@
+{
+  "timeout_secs": 600,
+  "steps": [
+    {"op": "key", "key": "N", "modifiers": ["command"]},
+    {"op": "wait_idle"},
+    {"op": "dump_state", "path": "ready.json"},
+    {"op": "click_widget", "name": "measure.hold"}
+  ]
+}

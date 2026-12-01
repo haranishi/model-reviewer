@@ -1,0 +1,7 @@
+{
+  "timeout_secs": 600,
+  "steps": [
+    {"op": "dump_state", "path": "ready.json"},
+    {"op": "click_widget", "name": "measure.hold"}
+  ]
+}

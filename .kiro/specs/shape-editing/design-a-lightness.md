@@ -3,13 +3,15 @@
 [入口](design-a.md) の続き。上限の表は [requirements-lightness.md](requirements-lightness.md)。段階A に掛かるのは L1〜L9・L12 と、段階A の2つ（部品 1,000 個を選んでドラッグする間の1コマ 16.7 ミリ秒未満、配布物 0.1.0 の 1.03 倍まで）である。**この文書の数値のうち「見込み」と書いたものは測っていない。**
 
 ## 足りない道具（最初のタスクで入れる）
+道具は Rust で書く（2026-12-01 に変更。理由: リポジトリに残す道具を Rust 以外の言語で増やさない、という依頼者の決まり）。置き場所は `crates/app/examples/measure.rs` で、今ある依存（`serde_json`）だけを使うので `Cargo.lock` は変わらない。自己試験は同じファイルの中に置き、`cargo test` が流す。
 | 足りないもの | 入れるもの |
 |---|---|
-| L1〜L4・L9 を測る道具 | `scripts/measure/launch.py` と、測るための手順（`crates/app/e2e/measure-*.json`） |
-| L5・L7・L8・L12 の集計 | `scripts/measure/collect.py`（`report.json` の `samples` を読み、5回の中央値を出す） |
-| 0.1.0 との比の判定 | `scripts/measure/compare.py`（2つの結果を比べ、上限を越えたら終了コード 1） |
-| L6 の判定 | `scripts/release/package.py` に大きさの上限を足し、配布の CI で毎回判定する |
-| 0.1.0 の測り直し | 上の道具で測り、機械・OS・条件・回数と一緒に `docs/measurements.md` に書く（要件1.1） |
+| L1〜L4・L9 を測る道具 | `measure launch` と、測るための手順（`crates/app/e2e/measure-*.json`） |
+| L5・L7・L8・L12 の集計 | `measure script`・`collect`（`report.json` の `samples` を読み、5回の中央値を出す） |
+| 測る項目の一覧 | `crates/app/examples/measure-plan.json` を `measure plan` が上から流す（0.1.0 と新しい版を同じ一覧で測る） |
+| 0.1.0 との比の判定 | `measure compare`（2つの結果を比べ、上限を越えたら終了コード 1） |
+| L6 の判定 | 今ある `scripts/release/package.py` に大きさの上限と自己試験（`--selftest`）を足し、配布の CI で毎回判定する |
+| 0.1.0 の測り直し | 上の道具で測り、機械・OS・条件・回数と一緒に `docs/measurements-lightness.md` に書く（要件1.1） |
 
 ### 起動と使用メモリの測り方（L1〜L4・L9）
 - **0.1.0 にもある手順だけで書く。** 同じ日に 0.1.0 と新しい版を同じ道具で測るためである（要件1.2）。使うのは `open_model`・`wait_idle`・`dump_state`・`key`・`click_widget`。
@@ -21,7 +23,7 @@
 - **要確認**: 待っている間にアプリが描き続けるか（描き続けるなら、その分が使用メモリに入る。0.1.0 も同じ条件なので比には響かない）。0.1.0 の記録（非公開）を取ったときの待ち方は分からないので、表の秒数と MiB は測り直した値で置き換える。
 
 ### 配布物の大きさ（L6）
-- 0.1.0 の3つの配布物のバイト数を、`scripts/release/size-baseline.json` に置く。値は公開版のファイルから取る（**未確認**。この設計では取っていない）。
+- 0.1.0 の3つの配布物のバイト数を、`scripts/release/size-baseline.json` に置く。値は公開版のリリースのファイルから 2026-12-01 に取った（Linux 10,150,581、macOS 13,634,138、Windows 7,207,580 バイト）。
 - `package.py` は、作った配布物が「基準 × 段階の倍率」を越えたら失敗で止まる。倍率は同じ JSON に書き、段階A では 1.03 にする。配布の CI は、PR と手動の実行でもこの判定を通る。
 - 段階A で足すコードは、外部のクレートを足さないので、増えるのはこの段階の Rust のコードの分だけである。見込みは 1% 未満だが、測っていない。
 

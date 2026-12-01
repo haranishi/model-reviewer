@@ -41,6 +41,11 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 [target.'cfg(windows)'.dependencies]
 same-file = "1.0.6"
 
+# 軽さを測る道具（docs/measurements-lightness.md）。`cargo test` で中の自己試験も流す。
+[[example]]
+name = "measure"
+test = true
+
 [dev-dependencies]
 egui = { workspace = true }
 egui_kittest = { workspace = true }

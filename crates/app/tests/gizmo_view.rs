@@ -40,6 +40,7 @@ fn input(tool: Tool) -> GizmoViewInput {
         rect: view_rect(),
         active: None,
         readout: None,
+        uniform_scale_only: false,
     }
 }
 

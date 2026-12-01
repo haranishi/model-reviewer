@@ -162,8 +162,12 @@ fn selection_texture_json(session: &Session) -> Option<Value> {
     use std::fmt::Write;
 
     let doc = session.doc.as_ref()?;
-    let mut draws = doc
-        .subtree(session.selection?)
+    session.selection?;
+    // 根の全部を数える。選択が1個なら、その部品と子孫（今までと同じ値）。
+    let roots = session.selection_roots();
+    let mut draws = roots
+        .iter()
+        .flat_map(|root| doc.subtree(*root))
         .map(NodeId)
         .flat_map(|id| doc.draws(id));
     let first: Vec<_> = draws

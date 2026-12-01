@@ -397,3 +397,103 @@ fn list_follows_duplicate_delete_and_undo_through_commands() {
     assert!(harness.query_by_label("arm コピー").is_none());
     assert_eq!(harness.state().doc.as_ref().unwrap().nodes().len(), 3);
 }
+
+// ---- 複数の行の選択（Cmd とクリックで足す・外す、Shift とクリックで範囲）
+
+/// 0 台 ├1 脚A（2 先A）├3 脚B ├4 脚C └5 棚
+fn desk() -> Session {
+    let mut session = Session::default();
+    install(
+        &mut session,
+        vec![
+            node("台", None, 6, 0),
+            node("脚A", Some(NodeId(0)), 3, 1),
+            node("先A", Some(NodeId(1)), 3, 2),
+            node("脚B", Some(NodeId(0)), 4, 1),
+            node("脚C", Some(NodeId(0)), 5, 1),
+            node("棚", Some(NodeId(0)), 6, 1),
+        ],
+    );
+    session
+}
+
+/// 行を、修飾キーを付けて押す。
+fn click_row(
+    harness: &mut egui_kittest::Harness<'static, Session>,
+    label: &str,
+    modifiers: egui::Modifiers,
+) {
+    let pos = harness.get_by_label(label).rect().center();
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+    }
+    harness.step();
+    harness.step();
+}
+
+fn picked(harness: &egui_kittest::Harness<'static, Session>) -> Vec<u32> {
+    harness
+        .state()
+        .picked_sorted()
+        .iter()
+        .map(|id| id.0)
+        .collect()
+}
+
+#[test]
+fn command_click_adds_and_removes_a_row() {
+    let mut harness = harness(desk());
+    click_row(&mut harness, "脚A", egui::Modifiers::NONE);
+    assert_eq!(picked(&harness), vec![1]);
+    click_row(&mut harness, "脚C", egui::Modifiers::COMMAND);
+    click_row(&mut harness, "棚", egui::Modifiers::COMMAND);
+    assert_eq!(picked(&harness), vec![1, 4, 5]);
+    assert_eq!(harness.state().selection, Some(NodeId(5)));
+    // 複数の間は、基準の行を言葉で見分けられる（色と印だけに頼らない）。
+    harness.get_by_label("棚（基準）");
+    harness.get_by_label("脚C");
+    // もう一度押すと外れ、基準は1つ前に選んだ行へ移る。
+    click_row(&mut harness, "棚（基準）", egui::Modifiers::COMMAND);
+    assert_eq!(picked(&harness), vec![1, 4]);
+    harness.get_by_label("脚C（基準）");
+    // 素のクリックは、その行だけにする。1個のときは今までどおり（「基準」と付かない）。
+    click_row(&mut harness, "脚B", egui::Modifiers::NONE);
+    assert_eq!(picked(&harness), vec![3]);
+    harness.get_by_label("脚B");
+    assert!(harness.query_by_label("脚B（基準）").is_none());
+}
+
+#[test]
+fn shift_click_selects_the_visible_rows_in_between() {
+    let mut harness = harness(desk());
+    click_row(&mut harness, "脚A", egui::Modifiers::NONE);
+    click_row(&mut harness, "脚C", egui::Modifiers::SHIFT);
+    // 脚A から 脚C までの見えている行。押した行が基準になる。
+    assert_eq!(picked(&harness), vec![1, 2, 3, 4]);
+    assert_eq!(harness.state().selection, Some(NodeId(4)));
+    // 上へ向かっても同じ。
+    click_row(&mut harness, "棚", egui::Modifiers::NONE);
+    click_row(&mut harness, "脚B", egui::Modifiers::SHIFT);
+    assert_eq!(picked(&harness), vec![3, 4, 5]);
+    assert_eq!(harness.state().selection, Some(NodeId(3)));
+    // 畳んだ行の子孫は、行として数えない（親が選ばれていれば、親と一緒に動く）。
+    click_row(&mut harness, "脚A", egui::Modifiers::NONE);
+    harness.get_by_label("開閉 脚A").click();
+    harness.step();
+    harness.step();
+    click_row(&mut harness, "脚B", egui::Modifiers::NONE);
+    click_row(&mut harness, "脚A", egui::Modifiers::SHIFT);
+    assert_eq!(picked(&harness), vec![1, 3]);
+    // 基準が無ければ、その行だけを選ぶ。
+    harness.state_mut().apply(Command::Select(None));
+    harness.step();
+    click_row(&mut harness, "脚C", egui::Modifiers::SHIFT);
+    assert_eq!(picked(&harness), vec![4]);
+}

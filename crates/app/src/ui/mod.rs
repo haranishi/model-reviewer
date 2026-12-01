@@ -254,6 +254,18 @@ pub fn inspector_input(session: &Session) -> inspector::InspectorInput {
             doc_rev,
         };
     };
+    // 複数を選んでいる間は、数値の欄の代わりに数を出す（移動・回転・拡大はハンドルとキーで行う）。
+    let count = session.picked_count();
+    if count > 1 {
+        return inspector::InspectorInput {
+            node: Some(node.key),
+            value: inspector::InspectorValue::Disabled(format!(
+                "{} 個を選択",
+                status::grouped(count as u64)
+            )),
+            doc_rev,
+        };
+    }
     // 編集できない理由そのものは状態欄に出る。ここは欄が押せないことだけを短く伝える。
     let value = if session.is_exporting() {
         inspector::InspectorValue::Disabled(LOCKED_EXPORT.to_owned())
@@ -280,6 +292,28 @@ pub const LOCKED_EXPORT: &str = "書き出しが終わると数値を変えら�
 
 /// 位置・回転・大きさに分けられない部品の理由（要件7.4）。
 pub const SKEWED: &str = "傾いた拡大を含むため数値では変えられません。ハンドルでは動かせます";
+
+/// このフレームのクリック（主ボタンを離した入力）に付いていた修飾キー。離した入力そのものの値を
+/// 読む。フレームの終わりの修飾キーの状態は、同じフレームに押下・離す・修飾キーを離す、が続けて
+/// 届くと（自動操作や速い操作）、クリックのときの値と違うことがある。
+pub(crate) fn click_modifiers(ui: &egui::Ui) -> egui::Modifiers {
+    ui.input(|input| {
+        input
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or(input.modifiers)
+    })
+}
 
 pub fn reg(name: &str, response: &egui::Response) {
     let rect = response.rect;

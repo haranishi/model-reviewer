@@ -388,6 +388,12 @@ fn pressed_command(
     if matches!(key, Key::Delete | Key::Backspace) {
         return (mods.is_none() && session.selection.is_some()).then_some(Command::DeleteSelected);
     }
+    // Cmd+A（Windows と Linux は Ctrl+A）は、見えている部品を全部選ぶ。キーの表は、この組を
+    // 入力欄の全選択のために割り当て不可にしているので、Delete と同じく役目を決めておく。
+    // 入力欄に入力位置がある間は、ここへ来ない（文字の全選択になる）。
+    if key == Key::A && mods.command && !mods.shift && !mods.alt {
+        return session.model.is_some().then_some(Command::SelectAll);
+    }
     let chord = Chord::from_event(key, mods).ok()?;
     action_command(ctx, session, session.keymap.action_for(chord)?)
 }

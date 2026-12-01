@@ -172,9 +172,10 @@ fn parse_step(value: &Value) -> Result<Step, String> {
             }
         }
         "click_widget" => {
-            reject_unknown(map, &["op", "timeout_secs", "name"])?;
+            reject_unknown(map, &["op", "timeout_secs", "name", "modifiers"])?;
             Op::ClickWidget {
                 name: required_string(map, "name")?,
+                modifiers: parse_modifiers(map.get("modifiers"))?,
             }
         }
         "drag_widget" => {

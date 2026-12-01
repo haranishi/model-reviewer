@@ -253,10 +253,12 @@ fn gizmo(ui: &mut egui::Ui, session: &Session, rect: egui::Rect, out: &mut Vec<C
         rect,
         active: transform.and_then(|t| t.handle()),
         readout,
+        // 根が2つ以上のときの拡大は、全体を同じ倍率で拡大するハンドルだけ。
+        uniform_scale_only: session.selection_roots().len() > 1,
     };
     let suffix = units.display.map(UnitLabel::suffix);
     gizmo_view::show_with(ui, &input, suffix, out);
-    let shapes = model_reviewer_core::gizmo::layout(input.tool, &input.frame);
+    let shapes = gizmo_view::shapes(&input);
     ui.input(|i| i.pointer.hover_pos())
         .filter(|p| rect.contains(*p))
         .is_some_and(|p| {
@@ -396,11 +398,19 @@ fn collect_pointer(
             push_zoom(ui, rect, out);
         }
     }
+    // クリックかドラッグかは egui が決める（押して、決まった距離より動かさずに離したときだけ
+    // クリック。動かし始めた押下は、離してもクリックにならない）。Shift は「選択に足す」で、
+    // Shift とドラッグ（平行移動）とは、この判定で分かれる。
     if response.clicked_by(egui::PointerButton::Primary)
         && let Some(pos) = response.interact_pointer_pos()
         && let Some(ndc) = pos_to_ndc(pos, rect)
     {
-        out.push(Command::ViewClick { ndc });
+        let add = super::click_modifiers(ui).shift;
+        out.push(if add {
+            Command::ViewClickAdd { ndc }
+        } else {
+            Command::ViewClick { ndc }
+        });
     }
 }
 

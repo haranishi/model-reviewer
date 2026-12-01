@@ -162,8 +162,11 @@ enum Op {
     HoverView {
         at: [f32; 2],
     },
+    /// 登録した名前の部品の中心を押す。`modifiers` は一覧の行の Shift・Cmd とクリックに使う
+    /// （省略すると修飾キーなし）。
     ClickWidget {
         name: String,
+        modifiers: egui::Modifiers,
     },
     /// 登録した名前の部品の中心から、`delta`（画面のポイント）だけドラッグする。押す前に1フレーム
     /// その位置へポインタを置く（触れてから現れる操作域、たとえばハンドルが押下を受けられるように）。
@@ -682,7 +685,7 @@ impl Automation {
                 };
                 self.queue(vec![egui::Event::PointerMoved(pos)]);
             }
-            Op::ClickWidget { name } => {
+            Op::ClickWidget { name, modifiers } => {
                 let Some(rect) = widget_rect(ctx, &name) else {
                     self.note(format!("{name} がありません"));
                     return Ok(());
@@ -701,7 +704,7 @@ impl Automation {
                 self.queue(click_events(
                     rect.center(),
                     egui::PointerButton::Primary,
-                    egui::Modifiers::NONE,
+                    modifiers,
                 ));
             }
             Op::TypeText { text } => {

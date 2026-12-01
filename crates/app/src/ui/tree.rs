@@ -190,7 +190,10 @@ fn paint_row(
     };
     let id = NodeId(index as u32);
     let (own, effective) = visibility(session, id);
-    let selected = session.selection == Some(id);
+    // 強調は、選択の集合に入っている行の全部。基準の部品は印で見分ける（下の `paint_mark`）。
+    let selected = session.is_picked(id);
+    let primary = session.selection == Some(id);
+    let several = session.picked_count() > 1;
     let width = ui.available_width().max(1.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_H), egui::Sense::hover());
     let painter = ui.painter().with_clip_rect(rect);
@@ -252,7 +255,12 @@ fn paint_row(
         reg(&expand_name, expand);
     }
     row.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, name.to_string())
+        // 読み上げにも、基準かどうかを言葉で渡す（色と印だけに頼らない）。
+        let label = match (several && selected, primary) {
+            (true, true) => format!("{name}（基準）"),
+            _ => name.to_string(),
+        };
+        egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, label)
     });
     let row_name = format!("{}.{}", ids::PARTS_ROW, id.0);
     reg(&row_name, &row);
@@ -285,6 +293,15 @@ fn paint_row(
     if selected {
         painter.galley(text_pos + egui::vec2(0.7, 0.0), galley, name_color);
     }
+    // 複数を選んでいる間は、行の右端に印を付ける。基準は「●」、ほかの選択は「○」。
+    // 選択が1個のときは、今までどおり帯と太字だけ。
+    if several && selected {
+        paint_mark(
+            &painter,
+            egui::pos2(rect.max.x - MARK_INSET, rect.center().y),
+            primary,
+        );
+    }
 
     if !locked && eye.clicked() {
         out.push(Command::SetVisible {
@@ -296,9 +313,56 @@ fn paint_row(
             mem.collapsed.insert(key);
         }
     } else if row.clicked() {
-        out.push(Command::Select(Some(id)));
+        // Cmd（Windows と Linux は Ctrl）は1行を足すか外す。Shift は基準の行から押した行までの
+        // 見えている行を選ぶ。どちらも無ければ、その行だけを選ぶ。
+        let modifiers = super::click_modifiers(ui);
+        let command = if modifiers.command {
+            Command::SelectToggle(id)
+        } else if modifiers.shift
+            && let Some(anchor) = session.selection
+        {
+            let nodes = session.doc.as_ref().map(|doc| doc.nodes()).unwrap_or(&[]);
+            Command::SelectRows {
+                ids: rows_between(nodes, &mem.collapsed, anchor.0 as usize, index),
+                primary: id,
+            }
+        } else {
+            Command::Select(Some(id))
+        };
+        out.push(command);
         ui.data_mut(|data| data.insert_temp(egui::Id::unique("parts.tree.skip"), id));
     }
+}
+
+/// 行の右端からの、選択の印の中心の位置。
+const MARK_INSET: f32 = 9.0;
+
+/// 選択の印。基準は塗りつぶした丸、ほかの選択は輪。
+fn paint_mark(painter: &egui::Painter, center: egui::Pos2, primary: bool) {
+    if primary {
+        painter.circle_filled(center, 3.5, theme::SELECTION);
+    } else {
+        painter.circle_stroke(center, 3.0, egui::Stroke::new(1.3, theme::SELECTION));
+    }
+}
+
+/// 2つの部品の間（両端を含む）の、見えている行の番号。畳んだ行の子孫は数えない。
+fn rows_between(
+    nodes: &[DocNode],
+    collapsed: &HashSet<NodeKey>,
+    a: usize,
+    b: usize,
+) -> Vec<NodeId> {
+    let (low, high) = (a.min(b), a.max(b));
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < nodes.len() && index <= high {
+        if index >= low {
+            found.push(NodeId(index as u32));
+        }
+        index = advance(nodes, collapsed, index);
+    }
+    found
 }
 
 /// 目の形の印。表示中は開いた目、自分で隠すと濃い斜線、親に隠されると薄い目に薄い斜線。

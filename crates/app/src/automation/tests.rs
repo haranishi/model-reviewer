@@ -301,7 +301,7 @@ fn color_and_desk_scripts_parse() {
         .steps
         .iter()
         .filter(|step| match &step.op {
-            Op::ClickWidget { name } => name.starts_with("shape."),
+            Op::ClickWidget { name, .. } => name.starts_with("shape."),
             Op::Key {
                 key: egui::Key::D,
                 modifiers,
@@ -428,6 +428,51 @@ fn state_includes_bindings_window_and_numeric_entry() {
     assert_ne!(comparable(actual), comparable(restored));
     s.apply(Command::CancelTransform);
     assert!(state_value(&s)["transform"]["key_entry"].is_null());
+}
+
+/// `click_widget` は修飾キーを受け取る（一覧の行の Shift・Cmd とクリック）。省略すると今と同じ。
+#[test]
+fn click_widget_takes_modifiers() {
+    let dir = scratch("click-modifiers");
+    let script = dir.join("steps.json");
+    let steps = json!({"steps": [
+        {"op": "click_widget", "name": "parts.row.3"},
+        {"op": "click_widget", "name": "parts.row.5", "modifiers": ["shift"]},
+        {"op": "click_widget", "name": "parts.row.9", "modifiers": ["command"]},
+    ]});
+    fs::write(&script, steps.to_string()).unwrap();
+    let run = load_script(&script, &dir.join("out")).unwrap();
+    let modifiers: Vec<egui::Modifiers> = run
+        .steps
+        .iter()
+        .map(|step| match &step.op {
+            Op::ClickWidget { modifiers, .. } => *modifiers,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(modifiers[0], egui::Modifiers::NONE);
+    assert!(modifiers[1].shift && !modifiers[1].command);
+    assert!(modifiers[2].command && !modifiers[2].shift);
+    // 押す・離すの両方の入力に修飾キーが付く。
+    let events = super::click_events(
+        egui::pos2(4.0, 5.0),
+        egui::PointerButton::Primary,
+        modifiers[1],
+    );
+    let on_buttons = events
+        .iter()
+        .filter(|event| {
+            matches!(event, egui::Event::PointerButton { modifiers, .. } if modifiers.shift)
+        })
+        .count();
+    assert_eq!(on_buttons, 2);
+    fs::write(
+        &script,
+        r#"{"steps":[{"op":"click_widget","name":"a","modifiers":["hyper"]}]}"#,
+    )
+    .unwrap();
+    assert!(load_script(&script, &dir.join("out")).is_err());
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

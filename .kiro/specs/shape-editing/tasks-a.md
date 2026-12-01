@@ -26,7 +26,7 @@
 - 「要確認」と書いた項目は、使う前に依存の実物か小さな試験で確かめ、結果を報告する。API を推測で書かない。
 - 文書とコードに、個人名・メール・ホームの絶対パス・作業に使った道具の名前を書かない。画面の言葉は日本語にする。
 
-- [ ] 0. 測る土台
+- [x] 0. 測る土台
 - [x] 0.1 M1 測る道具と、0.1.0 の測り直し（[design-a-lightness.md](design-a-lightness.md) の「足りない道具」）
   - 道具は Rust で書く（2026-12-01 に変更。残す道具を Rust 以外の言語で増やさない決まり）: `crates/app/examples/measure.rs`（`plan`・`launch`・`script`・`collect`・`compare`・`tally`）と、測るための手順 `measure-open.json`・`measure-empty.json`・`measure-new.json`・`measure-orbit.json`、一覧 `crates/app/examples/measure-plan.json`。0.1.0 にもある手順の種類だけで書く
   - タグ `v0.1.0` を別のフォルダでビルドし、L1〜L9 を5回ずつ測る。機械・OS・条件・回数と値を `docs/measurements-lightness.md` に書く。測れなかった値は「未測定」と書く
@@ -49,7 +49,7 @@
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core selection`、実機で `smoke`・`flow-1`・`edit-1`（画像が変わらない）
   - _Boundary: `core/src/{selection,scene,history,lib}.rs`、`render/src/plan.rs`、組み立ての直し（全クレート。機械的な直しだけ）_ ／ _Depends: なし_ ／ _Requirements: 2.6, 2.7, 3.6, 3.9_
 
-- [ ] 2. まとめて選ぶ
+- [x] 2. まとめて選ぶ
 - [x] 2.1 R1 描画：複数の範囲（[design-a-data.md](design-a-data.md) の「描画との境界」）
   - 済み（2026-12-01）: GPU なし 4 件（`plan.rs` 3、定数のバイト列 1）、GPU 4 件。`--include-ignored` で全 961 件が通る。撮った画像で、基準が太く、ほかが細いことを目で確かめた。範囲を分ける関数は `render::plan::split_selection`
   - 印（`FLAG_PICKED`）と、前との差だけを書く処理。インスタンスを作り直した後の付け直し。強調・変形・輪郭のシェーダー。輪郭の2段階と、低い値用のパイプライン（初めて要るときに作る）。`RenderStats` に印を書いた回数とパイプラインを作った回数
@@ -76,7 +76,9 @@
   - 追加する試験（単体）: 一覧の型 B の行ごとに、1個・複数・親子まじりの3通り（`app/tests/multi.rs` と、既存の `edit`・`undo`・`color`・`texture`・`keymove` に足す）。どれも「操作 → 取り消し → やり直し」で文書がビット単位に戻る
   - 確かめる: 共通4つ、`cargo test -p model-reviewer`、実機で `edit-1`〜`edit-3`・`color-1`・`keymove-1`・`tex-2`・`heavy-edit`（値の桁が変わらない）
   - _Boundary: `app/src/session/{edit,keymove,parts,color,texture,mod}.rs`、`app/tests/`_ ／ _Depends: D1、S1_ ／ _Requirements: 2.2, 3.5, 3.6, 3.7, 3.9_
-- [ ] 2.5 S3 入力と画面（[design-a-ui.md](design-a-ui.md) の「見分け」「一覧の選択」「右のパネル」）
+- [x] 2.5 S3 入力と画面（[design-a-ui.md](design-a-ui.md) の「見分け」「一覧の選択」「右のパネル」）
+  - 済み（2026-12-01）: 全 917 件。実機で既存 35 本と `multi-1`・`multi-2` の計 37 本。危険①の表は [verification-a-selection.md](verification-a-selection.md)（未確認 2 欄）。**要確認**は `select::shift_click_adds_and_shift_drag_pans_without_selecting` で確かめた（egui 0.37 で、クリックとドラッグは同じ押下で両方立たない）
+  - 設計からの変更: Cmd+A はキーの表に足さず役目の決まったキーにした。印は行の右端。理由は design-a-ui.md。直した既存の試験: `toolrail.rs` のヘルプの行の一覧（1行足した）、`gizmo_view.rs` の入力の組み立て、`automation/tests.rs` の `ClickWidget` の照合
   - 3D ビューの Shift とクリック、一覧の Cmd・Shift とクリックと行の印、Cmd+A（キーの表に足す）、右のパネルの「N 個を選択」、状態欄、ヘルプ。自動操作の `click_widget` の `modifiers`。**要確認**（クリックとドラッグが両方立たないこと）を先に確かめる
   - 追加する試験: 単体は `app/tests/{view,tree,inspector,layout,keymap}.rs` に、Shift とクリック／ドラッグの4通り、行の印、修飾キーつきのクリックが積む `Command`、幅 960。自動操作は `multi-1.json`・`multi-2.json`（新規）と、`click_widget_takes_modifiers`
   - `verification-a.md` を作り、危険①の表の行を3つの列で埋める（空の欄を残さない）

@@ -176,6 +176,12 @@ pub fn operation_rows(keys: &KeyLabels) -> Vec<[String; 4]> {
             "Esc で解除".to_owned(),
         ),
         (
+            "まとめて選ぶ（最後に選んだ部品が基準）",
+            "Shift＋クリックで足す・外す。一覧は Cmd（Ctrl）＋クリックで1行、Shift＋クリックで範囲",
+            "同じ",
+            "Cmd+A（Ctrl+A）ですべて".to_owned(),
+        ),
+        (
             "全体表示／選択を表示／初期視点",
             "上部のボタン",
             "同じ",

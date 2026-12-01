@@ -583,3 +583,107 @@ fn number_fields_are_for_a_single_part() {
     assert_eq!(snapshot(&session), before);
     assert!(session.history.is_empty());
 }
+
+#[test]
+fn notes_and_new_documents_reset_the_selection_through_the_one_writer() {
+    let mut session = sample_session();
+    // ランプの面に注釈を登録する。
+    session.apply(Command::SetAnnotateMode(true));
+    let doc = session.doc.as_ref().unwrap();
+    let center = doc.subtree_bounds(NodeId(11)).center();
+    let ndc = session
+        .camera
+        .project(center, VIEW[0] as f32 / VIEW[1] as f32)
+        .unwrap();
+    session.apply(Command::ViewClick { ndc });
+    session.apply(Command::CommitDraft {
+        text: "確認".to_owned(),
+    });
+    let note = session.review.as_ref().unwrap().annotations[0].clone();
+    // 登録すると、注釈の部品1個が選ばれる。
+    assert_eq!(picked(&session), vec![note.node.0]);
+    session.apply(Command::SetAnnotateMode(false));
+    // 複数を選ぶと、注釈の選択は外れる。注釈を選ぶと、その部品1個に戻る。
+    select(&mut session, &[3, 4]);
+    assert_eq!(session.selected_annotation, None);
+    session.apply(Command::SelectAnnotation(Some(note.id)));
+    assert_eq!(picked(&session), vec![note.node.0]);
+    assert_eq!(session.selected_annotation, Some(note.id));
+    // 変形の途中に選択を替えると、変形をやめる。
+    use model_reviewer::command::{Axis, Tool};
+    select(&mut session, &[3, 4]);
+    session.apply(Command::SetTool(Tool::Move));
+    session.apply(Command::BeginKeyTransform(Axis::X));
+    assert!(session.transform.is_some());
+    toggle(&mut session, 7);
+    assert!(session.transform.is_none());
+    // 新規の文書（開くのと同じ受け渡し）は、集合ごと空にする。
+    session.mark_saved();
+    session.apply(Command::NewDocument);
+    assert!(picked(&session).is_empty());
+    assert_eq!(session.selection, None);
+    assert!(session.selection_roots().is_empty());
+}
+
+// ---- 画面とキー（幅 960 の画面ごと動かす）
+
+#[test]
+fn command_a_selects_everything_except_while_typing() {
+    use egui_kittest::kittest::Queryable;
+    let (mut harness, seen) = support::harness(sample_session(), egui::vec2(960.0, 640.0));
+    harness.run();
+    support::hover_view(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    assert_eq!(harness.state().picked_count(), 12);
+    assert!(seen.lock().unwrap().contains(&Command::SelectAll));
+    // Esc で、選択を全部外す。
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().picked_count(), 0);
+
+    // 入力欄に入力位置がある間は、文字の全選択になる（部品は選ばない）。
+    seen.lock().unwrap().clear();
+    let name =
+        support::widget_rect(&harness, model_reviewer::ui::ids::VIEWS_NAME).expect("視点の名前");
+    support::click(&mut harness, name.center());
+    harness.run();
+    assert!(harness.ctx.text_edit_focused());
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    assert_eq!(harness.state().picked_count(), 0);
+    assert!(!seen.lock().unwrap().contains(&Command::SelectAll));
+    let _ = harness.query_by_label("部品");
+}
+
+#[test]
+fn several_parts_show_a_count_instead_of_number_fields() {
+    use egui_kittest::kittest::Queryable;
+    use model_reviewer::ui::ids;
+    let (mut harness, _) = support::harness(sample_session(), egui::vec2(960.0, 640.0));
+    harness.state_mut().apply(Command::Select(Some(NodeId(3))));
+    harness.run();
+    // 1個のときは、今までどおり数値の欄が出る。
+    assert!(support::widget_rect(&harness, ids::INSPECTOR_POS_X).is_some());
+    assert_eq!(harness.query_all_by_label("2 個を選択").count(), 0);
+
+    harness.state_mut().apply(Command::SelectToggle(NodeId(11)));
+    harness.run();
+    // 2個以上は、数値の欄の代わりに「N 個を選択」。右のパネルと状態欄の両方に出る。
+    assert!(support::widget_rect(&harness, ids::INSPECTOR_POS_X).is_none());
+    let labels: Vec<egui::Rect> = harness
+        .query_all_by_label("2 個を選択")
+        .map(|node| node.rect())
+        .collect();
+    assert_eq!(labels.len(), 2, "右のパネルと状態欄");
+    // 幅 960 の画面の中に収まり、互いに重ならない。
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0));
+    for rect in &labels {
+        assert!(screen.contains_rect(*rect), "{rect:?}");
+    }
+    assert!(!labels[0].intersects(labels[1]));
+    // 外形は選択全体。図形の寸法の欄は出ない。
+    let dims = model_reviewer::session::selection_dims(harness.state()).unwrap();
+    assert_eq!(dims.count, 2);
+    assert!(dims.shape.is_none());
+}

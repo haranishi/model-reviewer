@@ -451,13 +451,29 @@ fn suite(args: &Args) -> Result<bool, String> {
             .status()
             .map_err(|err| format!("起動できません: {err}"))?;
         let seconds = started.elapsed().as_secs_f64();
+        // 続きものは同じフォルダへ書くので、結果を手順ごとの名前で残す。
+        let report = out.join(format!("report-{stem}.json"));
+        let _ = fs::copy(out.join("report.json"), &report);
         if status.success() {
             println!("{stem}: 成功（{seconds:.1} 秒）");
         } else {
-            println!(
-                "{stem}: 失敗（{status}）。{}",
-                out.join("report.json").display()
-            );
+            let reason = fs::read_to_string(&report)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| {
+                    let steps = value.get("steps")?.as_array()?;
+                    let step = steps.iter().find(|step| {
+                        step.get("status").and_then(Value::as_str) == Some("failed")
+                    })?;
+                    Some(format!(
+                        "手順 {}（{}）: {}",
+                        step.get("index")?,
+                        step.get("op")?.as_str()?,
+                        step.get("message")?.as_str()?
+                    ))
+                })
+                .unwrap_or_else(|| format!("{status}"));
+            println!("{stem}: 失敗。{reason}");
             failed.push(stem.to_owned());
         }
     }

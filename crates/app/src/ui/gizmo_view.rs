@@ -42,6 +42,23 @@ pub struct GizmoViewInput {
     pub active: Option<Handle>,
     /// 掴んでいる間の変化量。
     pub readout: Option<Readout>,
+    /// 拡大のハンドルを、全体を同じ倍率で拡大する1つだけにする（複数の部品を選んでいるとき。
+    /// 軸ごとの拡大は、向きの違う部品を傾いた形にする）。
+    pub uniform_scale_only: bool,
+}
+
+/// 出すハンドルの形。`uniform_scale_only` なら、軸ごとの拡大を除く。
+pub fn shapes(input: &GizmoViewInput) -> Vec<model_reviewer_core::gizmo::HandleShape> {
+    let mut shapes = layout(input.tool, &input.frame);
+    if input.uniform_scale_only {
+        shapes.retain(|shape| {
+            !matches!(
+                shape.handle,
+                Handle::ScaleX | Handle::ScaleY | Handle::ScaleZ
+            )
+        });
+    }
+    shapes
 }
 
 /// フレームをまたいで持つ値。
@@ -263,7 +280,7 @@ pub fn show_with(
     }
     let id = ui.scope_id().with("gizmo");
     let mut state: GrabState = ui.data(|data| data.get_temp(id)).unwrap_or_default();
-    let shapes = layout(input.tool, &input.frame);
+    let shapes = shapes(input);
     let dragging = ui.ctx().is_being_dragged(id);
     if shapes.is_empty() && !dragging && state.grabbing.is_none() {
         ui.data_mut(|data| data.remove::<GrabState>(id));

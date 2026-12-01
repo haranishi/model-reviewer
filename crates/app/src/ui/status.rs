@@ -396,6 +396,11 @@ fn selected_name(session: &Session) -> Option<String> {
     const MAX_CHARS: usize = 14;
     let id = session.selection?;
     let doc = session.doc.as_ref()?;
+    // 複数のときは、名前の代わりに数を出す。
+    let count = session.picked_count();
+    if count > 1 {
+        return Some(format!("{} 個を選択", grouped(count as u64)));
+    }
     if id.0 as usize >= doc.node_count() {
         return None;
     }

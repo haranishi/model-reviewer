@@ -323,11 +323,7 @@ impl Inspector {
             };
             let root = lumps.find(id) as usize;
             let base = lumps.place[root];
-            let base = DVec3::new(
-                f64::from(base[0]),
-                f64::from(base[1]),
-                f64::from(base[2]),
-            );
+            let base = DVec3::new(f64::from(base[0]), f64::from(base[1]), f64::from(base[2]));
             let [a, b, c] = corners.map(|corner| corner - base);
             lumps.six_volumes[root] += a.dot(b.cross(c));
             lumps.six_scale[root] += spread(a, b, c);

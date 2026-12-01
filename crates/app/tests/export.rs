@@ -1644,7 +1644,9 @@ fn a_copy_of_a_branch_another_scene_uses_can_be_changed_and_written() {
     session.apply(Command::DeleteSelected);
     assert_eq!(session.history.len(), 1);
     assert!(
-        session.status_text.contains("ほかのシーンでも使われています"),
+        session
+            .status_text
+            .contains("ほかのシーンでも使われています"),
         "{}",
         session.status_text
     );
@@ -1662,7 +1664,13 @@ fn a_copy_of_a_branch_another_scene_uses_can_be_changed_and_written() {
         after.source.other_scene_nodes,
         before.source.other_scene_nodes
     );
-    let count = |name: &str| after.nodes.iter().filter(|node| &*node.name == name).count();
+    let count = |name: &str| {
+        after
+            .nodes
+            .iter()
+            .filter(|node| &*node.name == name)
+            .count()
+    };
     // 写しの根は名前が変わる。中の部品は同じ名前で、消した「skewed」だけが1つになる。
     assert_eq!((count("skewed"), count("hand")), (1, 2));
     assert_eq!(after.nodes.len(), before.nodes.len() * 2 - 1);

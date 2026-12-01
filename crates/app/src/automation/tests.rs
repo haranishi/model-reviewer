@@ -1061,7 +1061,11 @@ fn script_outputs_keep_loading_inputs_the_script_and_the_report() {
         {"op":"quit"}]}"#;
     fs::write(&script, steps).unwrap();
     run_script(&script, &out, 500);
-    assert_eq!(fs::read(&glb).unwrap(), original, "入力が状態に置き換わった");
+    assert_eq!(
+        fs::read(&glb).unwrap(),
+        original,
+        "入力が状態に置き換わった"
+    );
     let report = report_of(&out);
     assert_eq!(report["ok"], false, "{report}");
     assert_eq!(report["steps"][1]["status"], "failed", "{report}");
@@ -1376,8 +1380,11 @@ fn dump_state_has_part_geometry() {
     // 画面の操作は大きさ 0 を確定しないので、開いたファイルにあった置き方として文書へ直接入れる。
     let doc = session.doc.as_mut().unwrap();
     let key = doc.nodes()[0].key;
-    doc.set_local(key, glam::Affine3A::from_scale(glam::Vec3::new(2.0, 2.0, 0.0)))
-        .unwrap();
+    doc.set_local(
+        key,
+        glam::Affine3A::from_scale(glam::Vec3::new(2.0, 2.0, 0.0)),
+    )
+    .unwrap();
     let squashed = &state_value(&session)["nodes"][0];
     assert_eq!(squashed["closed"], false, "{}", session.status_text);
     assert!(squashed["volume"].is_null());

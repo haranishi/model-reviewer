@@ -526,8 +526,15 @@ mod tests {
     #[test]
     fn circle_does_not_depend_on_the_order_of_the_points() {
         let orders = |p: [Vec3; 3]| {
-            [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
-                .map(|[i, j, k]| circle_through(p[i], p[j], p[k]))
+            [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ]
+            .map(|[i, j, k]| circle_through(p[i], p[j], p[k]))
         };
         let bits = |circle: &Circle| {
             let c = circle.center.to_array().map(f32::to_bits);
@@ -552,7 +559,11 @@ mod tests {
             }
         }
         // 一直線の3点は、どの順でも同じ理由で断る。
-        let line = [Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0), Vec3::new(3.0, 3.0, 0.0)];
+        let line = [
+            Vec3::ZERO,
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(3.0, 3.0, 0.0),
+        ];
         for result in orders(line) {
             assert_eq!(result, Err(MeasureError::Collinear));
         }

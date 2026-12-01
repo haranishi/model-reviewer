@@ -22,8 +22,8 @@ use glam::Affine3A;
 use model_reviewer_core::scene::{Model, Primitive};
 use model_reviewer_core::solid::{self, Inspector, ShellReport};
 use model_reviewer_stl::{
-    ShellCache, StlPart, StlWriteError, StlWriteOptions, StlWritten, file_len,
-    inspect_part_cached, survey_with,
+    ShellCache, StlPart, StlWriteError, StlWriteOptions, StlWritten, file_len, inspect_part_cached,
+    survey_with,
 };
 
 /// 検査の進み具合を、部品の切れ目で知らせる間隔（三角形の数）。

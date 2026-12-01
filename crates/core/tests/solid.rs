@@ -147,12 +147,7 @@ fn moved(source: &Primitive, offset: [f32; 3]) -> Primitive {
 fn tetra(corner: [f32; 3], [x, y, z]: [f32; 3]) -> Primitive {
     let [cx, cy, cz] = corner;
     prim(
-        &[
-            corner,
-            [cx + x, cy, cz],
-            [cx, cy + y, cz],
-            [cx, cy, cz + z],
-        ],
+        &[corner, [cx + x, cy, cz], [cx, cy + y, cz], [cx, cy, cz + z]],
         &[0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
     )
 }
@@ -162,10 +157,16 @@ fn tetra(corner: [f32; 3], [x, y, z]: [f32; 3]) -> Primitive {
 fn thickness_and_volume_are_judged_for_each_connected_lump() {
     // 同じ四面体を、原点と 1,000 km 先に置く。間隔が誤差の目安を押し上げない
     // （直す前は、最初の頂点からの距離で目安を作り、「厚みなし」と答えた）。
-    let (near, far) = (tetra([0.0; 3], [1.0; 3]), tetra([1.0e6, 0.0, 0.0], [1.0; 3]));
+    let (near, far) = (
+        tetra([0.0; 3], [1.0; 3]),
+        tetra([1.0e6, 0.0, 0.0], [1.0; 3]),
+    );
     let report = check(&[&near, &far]);
     assert!(report.is_closed() && !report.flat, "{report:?}");
-    assert!(close(report.volume.unwrap(), 2.0 / 6.0, 1.0e-9), "{report:?}");
+    assert!(
+        close(report.volume.unwrap(), 2.0 / 6.0, 1.0e-9),
+        "{report:?}"
+    );
 
     // 表と裏で対角線を変えた厚みの無い板は、同じ部品の四面体の体積に隠れない。
     let square = [
@@ -195,7 +196,10 @@ fn thickness_and_volume_are_judged_for_each_connected_lump() {
     );
     let report = check(&[&thin]);
     assert!(report.is_closed() && !report.flat, "{report:?}");
-    assert!(close(report.volume.unwrap(), 1.0e-16 / 6.0, 1.0e-6), "{report:?}");
+    assert!(
+        close(report.volume.unwrap(), 1.0e-16 / 6.0, 1.0e-6),
+        "{report:?}"
+    );
 
     // 控えを絞って何回かに分けて調べても、塊ごとの答えは同じ。
     let pair = [&near, &far];

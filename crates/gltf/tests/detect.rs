@@ -226,7 +226,10 @@ fn fixed_parents_lists_skins_joints_and_animation_targets() {
     // 同じファイルで、アニメーションがモーフの重みだけを動かすなら、対象（2）は親を替えられ
     // ないままで、動きの元には数えない。長さを変えないように空白で埋める。
     let mut weights = model_reviewer_testdata::rich_glb();
-    let (from, to) = (&b"\"path\":\"translation\""[..], b"\"path\":\"weights\"    ");
+    let (from, to) = (
+        &b"\"path\":\"translation\""[..],
+        b"\"path\":\"weights\"    ",
+    );
     let at = weights
         .windows(from.len())
         .position(|window| window == from)

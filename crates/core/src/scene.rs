@@ -28,6 +28,18 @@ pub struct Primitive {
     pub has_normals: bool,
 }
 
+impl Primitive {
+    /// 面が使う頂点の位置（面の並びの順。同じ頂点を何度も返す）。1つの頂点の控えを複数の描画で
+    /// 分け合うファイルでは、`vertices` に、この描画が使わない頂点が入る。外形や座標の確かめは
+    /// `vertices` ではなく、こちらで行う。番号が範囲の外なら飛ばす。
+    pub fn used_positions(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
+        self.indices
+            .iter()
+            .filter_map(|index| self.vertices.get(*index as usize))
+            .map(|vertex| vertex.position)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Draw {
     pub prim: PrimId,

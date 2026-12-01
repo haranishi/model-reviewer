@@ -399,25 +399,32 @@ impl Document {
     /// 部品と子孫の、頂点から求めたワールドの外形。`subtree_bounds` は部品ごとの箱を回した箱の
     /// 和なので、回した部品では本当の端より外へ出る（「床に置く」「そろえる」が、存在しない角を
     /// 合わせて、部品が浮く）。軸に沿って置いた部品は箱が正確なので、頂点を読まない。
+    /// 読むのは面が使う頂点だけ（描画に使わない頂点は外形に入れない）。
     pub fn subtree_exact_bounds(&self, id: NodeId) -> Aabb {
         let range = self.subtree(id);
         let mut bounds = Aabb::empty();
         for node in &self.nodes[range.start as usize..range.end as usize] {
             let m = node.world.matrix3;
-            // どの列も成分が1つだけなら、箱の角は箱の角へ移る。
-            let axis_aligned = [m.x_axis, m.y_axis, m.z_axis]
-                .iter()
-                .all(|col| col.to_array().iter().filter(|v| **v != 0.0).count() <= 1);
+            // ワールドのどの軸も、寄与する入力の軸が1つ以下なら、その軸の端は箱の端から決まる。
+            // 列（入力の軸）ごとに数えると、大きさ 0 の親の下で回した部品（2つの入力の軸が
+            // 同じワールドの軸へ落ちる）を、軸に沿うと見誤る。
+            let axis_aligned = (0..3).all(|row| {
+                [m.x_axis, m.y_axis, m.z_axis]
+                    .iter()
+                    .filter(|col| col[row] != 0.0)
+                    .count()
+                    <= 1
+            });
             if axis_aligned || node.world_aabb.is_empty() {
                 bounds = bounds.union(node.world_aabb);
                 continue;
             }
             let draws = &self.draws[node.draws.start as usize..node.draws.end as usize];
             for prim in draws.iter().filter_map(|draw| self.primitive(draw.prim)) {
-                for vertex in &prim.vertices {
+                for position in prim.used_positions() {
                     let point = node
                         .world
-                        .transform_point3(glam::Vec3::from_array(vertex.position));
+                        .transform_point3(glam::Vec3::from_array(position));
                     bounds.min = bounds.min.min(point);
                     bounds.max = bounds.max.max(point);
                 }
@@ -1112,7 +1119,7 @@ impl SceneRead for Document {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::scene::{ModelStats, Node};
+    use crate::scene::{ModelStats, Node, Vertex};
     use crate::texture::Textures;
     use glam::Vec3;
 
@@ -1205,6 +1212,84 @@ pub(crate) mod tests {
             source: Default::default(),
         };
         Document::new(Arc::new(model))
+    }
+
+    /// 部品1個の文書。形状は三角形1枚（頂点 0〜2）と、面が使わない頂点（`spare`）。
+    fn one_triangle(world: Affine3A, corners: [[f32; 3]; 3], spare: [f32; 3]) -> Document {
+        let vertices: Vec<Vertex> = corners
+            .into_iter()
+            .chain([spare])
+            .map(|position| Vertex {
+                position,
+                normal: [0.0, 0.0, 1.0],
+            })
+            .collect();
+        let mut local_aabb = Aabb::empty();
+        for vertex in &vertices[..3] {
+            let point = Vec3::from_array(vertex.position);
+            local_aabb.min = local_aabb.min.min(point);
+            local_aabb.max = local_aabb.max.max(point);
+        }
+        let model = Model {
+            textures: Textures::default(),
+            nodes: vec![Node {
+                name: "板".to_owned(),
+                gltf_index: 0,
+                parent: None,
+                subtree_end: 1,
+                depth: 0,
+                local: world,
+                world,
+                draws: 0..1,
+                world_aabb: local_aabb.transformed(&world),
+            }],
+            draws: vec![Draw {
+                prim: PrimId(0),
+                base_color: RED,
+                tex: None,
+            }],
+            primitives: vec![Primitive {
+                vertices,
+                indices: vec![0, 1, 2],
+                local_aabb,
+                has_normals: true,
+            }],
+            bounds: Aabb::empty(),
+            stats: ModelStats::default(),
+            warnings: Vec::new(),
+            source: Default::default(),
+        };
+        Document::new(Arc::new(model))
+    }
+
+    /// 回した部品の外形は、面が使う頂点だけで決まる（使わない頂点が Y = -100 にあっても下がらない）。
+    #[test]
+    fn exact_bounds_ignore_vertices_no_face_uses() {
+        let doc = one_triangle(
+            Affine3A::from_rotation_z(0.3),
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0, -100.0, 0.0],
+        );
+        let bounds = doc.subtree_exact_bounds(NodeId(0));
+        assert!(bounds.min.y.abs() < 1e-6, "{bounds:?}");
+        assert!((bounds.max.y - 0.3f32.sin()).abs() < 1e-6, "{bounds:?}");
+    }
+
+    /// 大きさ 0 の親の下で回した部品は、列ごとに見ると成分が1つずつだが、2つの入力の軸が同じ
+    /// ワールドの軸へ落ちる。箱の角ではなく頂点で外形を作る（箱だと Y の下の端が -1.41 になる）。
+    #[test]
+    fn exact_bounds_read_vertices_when_two_axes_fall_on_one() {
+        let world = Affine3A::from_scale(Vec3::new(0.0, 1.0, 1.0))
+            * Affine3A::from_rotation_z(225.0f32.to_radians());
+        let doc = one_triangle(
+            world,
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+            [0.0, 0.0, 0.0],
+        );
+        let bounds = doc.subtree_exact_bounds(NodeId(0));
+        let low = -std::f32::consts::FRAC_1_SQRT_2;
+        assert!((bounds.min.y - low).abs() < 1e-5, "{bounds:?}");
+        assert!(bounds.max.y.abs() < 1e-5, "{bounds:?}");
     }
 
     fn all_colors(doc: &Document) -> Vec<[f32; 4]> {

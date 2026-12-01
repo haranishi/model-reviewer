@@ -944,16 +944,21 @@ fn decode(root: &Root, bin: &[u8], info: PrimInfo) -> Result<Option<Built>, Load
         return Ok(None);
     }
     let triangles = triangle_len(indices.len())?;
+    // 外形は、面が使う頂点だけで作る。1つの頂点の控えを複数の描画で分け合うファイルでは、
+    // この描画が使わない頂点が `positions` に入る（外形に入れると、床置き・そろえる・STL の
+    // 座標の確かめが、描かれない点に引かれる）。
     let mut local_aabb = Aabb::empty();
+    for index in &indices {
+        if let Some(position) = positions.get(*index as usize) {
+            let point = Vec3::from(*position);
+            local_aabb.min = local_aabb.min.min(point);
+            local_aabb.max = local_aabb.max.max(point);
+        }
+    }
     let mut vertices = Vec::new();
     guard_len(positions.len(), std::mem::size_of::<Vertex>(), bin.len())?;
     vertices.reserve(positions.len());
     for (position, normal) in positions.iter().zip(normals) {
-        let point = Vec3::from(*position);
-        local_aabb = local_aabb.union(Aabb {
-            min: point,
-            max: point,
-        });
         vertices.push(Vertex {
             position: *position,
             normal,

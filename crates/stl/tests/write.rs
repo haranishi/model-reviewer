@@ -377,6 +377,16 @@ fn limits_follow_the_real_vertices_and_the_reader() {
     }];
     let option = options(UnitLabel::Mm, UpAxis::Z);
     assert_eq!(survey(&parts, &option).ok(), Some(1));
+    // 面が使わない頂点が上限の外にあっても、書く座標ではないので断らない。
+    let mut spare = tri.clone();
+    let mut unused = spare.vertices[0];
+    unused.position = [2.0e15, 2.0e15, 0.0];
+    spare.vertices.push(unused);
+    let with_spare = [StlPart {
+        world: Affine3A::from_rotation_z(std::f32::consts::FRAC_PI_4),
+        prims: vec![&spare],
+    }];
+    assert_eq!(survey(&with_spare, &option).ok(), Some(1));
     let (bytes, _) = write(&parts, &option).unwrap();
     assert_eq!(file_triangles(&bytes).len(), 1);
     assert_eq!(

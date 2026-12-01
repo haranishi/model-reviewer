@@ -126,7 +126,8 @@ pub fn survey(parts: &[StlPart<'_>], options: &StlWriteOptions) -> Result<u64, S
             });
             // 回した箱の角は、どの頂点よりも外へ出ることがある。角が越えたときだけ、本当の
             // 頂点を確かめる（ふつうは角で済むので、頂点の数に比例する時間は掛からない）。
-            if !corners_fit && !prim.vertices.iter().all(|v| fits(double(v.position))) {
+            // 見るのは面が使う頂点だけ（描画に使わない頂点は、書かないので確かめない）。
+            if !corners_fit && !prim.used_positions().all(|p| fits(double(p))) {
                 return Err(StlWriteError::CoordOutOfRange);
             }
         }

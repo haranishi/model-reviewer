@@ -18,6 +18,7 @@ pub mod section;
 pub mod selection;
 pub mod shapes;
 pub mod snap;
+pub mod solid;
 pub mod texture;
 pub mod units;
 pub mod visibility;

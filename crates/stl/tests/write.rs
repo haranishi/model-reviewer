@@ -1,0 +1,416 @@
+//! STL を書く処理（`stl::write`）。書いたバイト列を、読み込みで開き直して確かめる。
+
+use std::io::Cursor;
+
+use glam::{Affine3A, DVec3, Quat, Vec3};
+use model_reviewer_core::scene::{Model, Primitive, Vertex};
+use model_reviewer_core::shapes::{self, ShapeKind};
+use model_reviewer_core::units::{UnitLabel, UpAxis};
+use model_reviewer_stl::{
+    StlKind, StlOptions, StlPart, StlWriteError, StlWriteOptions, StlWritten, detect, file_len,
+    header, load_stl, survey, write_stl,
+};
+
+const UNITS: [UnitLabel; 3] = [UnitLabel::M, UnitLabel::Cm, UnitLabel::Mm];
+const UPS: [UpAxis; 2] = [UpAxis::Z, UpAxis::Y];
+
+fn options(unit: UnitLabel, up: UpAxis) -> StlWriteOptions {
+    StlWriteOptions { unit, up }
+}
+
+fn write(
+    parts: &[StlPart<'_>],
+    options: &StlWriteOptions,
+) -> Result<(Vec<u8>, StlWritten), StlWriteError> {
+    let mut out = Cursor::new(Vec::new());
+    let written = write_stl(&mut out, parts, options, &mut |_| true)?;
+    Ok((out.into_inner(), written))
+}
+
+fn reopen(bytes: &[u8], unit: UnitLabel, up: UpAxis) -> Model {
+    load_stl(
+        bytes,
+        &StlOptions {
+            name: "部品",
+            unit,
+            up,
+            allow_trailing: false,
+        },
+    )
+    .expect("書いた STL を開き直す")
+}
+
+/// 開き直したモデルの三角形（ワールドの座標）。ファイルの順。
+fn reopened_triangles(model: &Model) -> Vec<[DVec3; 3]> {
+    let world = model.nodes[0].world;
+    let prim = &model.primitives[0];
+    prim.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|tri| {
+            [tri[0], tri[1], tri[2]].map(|i| {
+                let p = Vec3::from_array(prim.vertices[i as usize].position);
+                world.transform_point3(p).as_dvec3()
+            })
+        })
+        .collect()
+}
+
+/// 元の三角形（ワールドの座標。倍精度）。部品の順・描画の順・三角形の順。
+fn source_triangles(parts: &[StlPart<'_>]) -> Vec<[DVec3; 3]> {
+    let mut out = Vec::new();
+    for part in parts {
+        let world = glam::DAffine3::from_cols_array(&part.world.to_cols_array().map(f64::from));
+        let mirrored = part.world.matrix3.determinant() < 0.0;
+        for prim in &part.prims {
+            for tri in prim.indices.as_chunks::<3>().0 {
+                let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| {
+                    let p = prim.vertices[i as usize].position;
+                    world.transform_point3(DVec3::new(
+                        f64::from(p[0]),
+                        f64::from(p[1]),
+                        f64::from(p[2]),
+                    ))
+                });
+                out.push(if mirrored { [a, c, b] } else { [a, b, c] });
+            }
+        }
+    }
+    out
+}
+
+/// 書いたファイルの三角形（法線と3点。ファイルの座標）。
+fn file_triangles(bytes: &[u8]) -> Vec<(Vec3, [Vec3; 3])> {
+    let read = |at: usize| {
+        let f = |o: usize| f32::from_le_bytes(bytes[at + o..at + o + 4].try_into().unwrap());
+        Vec3::new(f(0), f(4), f(8))
+    };
+    let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    (0..count)
+        .map(|i| {
+            let base = 84 + i * 50;
+            assert_eq!(&bytes[base + 48..base + 50], &[0, 0], "付属の2バイトは 0");
+            (
+                read(base),
+                [read(base + 12), read(base + 24), read(base + 36)],
+            )
+        })
+        .collect()
+}
+
+fn placed() -> (Primitive, Primitive, Affine3A, Affine3A) {
+    let sphere = shapes::build(ShapeKind::Sphere, 0.3);
+    let cube = shapes::build(ShapeKind::Cube, 0.02);
+    let tilted = Affine3A::from_scale_rotation_translation(
+        Vec3::new(1.0, 2.5, 0.5),
+        Quat::from_euler(glam::EulerRot::XYZ, 0.3, -1.1, 2.0),
+        Vec3::new(0.4, -0.25, 1.75),
+    );
+    let moved = Affine3A::from_translation(Vec3::new(-0.6, 0.01, 0.2));
+    (sphere, cube, tilted, moved)
+}
+
+#[test]
+fn written_file_reopens_within_1e_6() {
+    let (sphere, cube, tilted, moved) = placed();
+    let parts = [
+        StlPart {
+            world: tilted,
+            prims: vec![&sphere],
+        },
+        StlPart {
+            world: moved,
+            prims: vec![&cube, &sphere],
+        },
+    ];
+    let source = source_triangles(&parts);
+    let scale = source
+        .iter()
+        .flatten()
+        .fold(0.0f64, |m, p| m.max(p.abs().max_element()));
+    for unit in UNITS {
+        for up in UPS {
+            let what = format!("{unit:?} {up:?}");
+            let (bytes, written) = write(&parts, &options(unit, up)).unwrap();
+            assert_eq!(written.triangles as usize, source.len(), "{what}");
+            assert_eq!((written.degenerate, written.collapsed), (0, 0), "{what}");
+            assert_eq!(bytes.len() as u64, file_len(written.triangles), "{what}");
+            assert_eq!(bytes.len(), 84 + 50 * source.len(), "{what}");
+            assert_eq!(detect(&bytes, false), Some(StlKind::Binary), "{what}");
+
+            let model = reopen(&bytes, unit, up);
+            let again = reopened_triangles(&model);
+            assert_eq!(again.len(), source.len(), "{what}");
+            for (index, (got, want)) in again.iter().zip(&source).enumerate() {
+                for (g, w) in got.iter().zip(want) {
+                    let diff = (*g - *w).abs().max_element();
+                    assert!(diff <= 1.0e-6 * scale, "{what} 三角形 {index}: 差 {diff}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn twenty_mm_box_has_coordinate_twenty() {
+    // 1辺 20 mm の箱を、角が原点に来るように置く。
+    let cube = shapes::build(ShapeKind::Cube, 0.02);
+    let parts = [StlPart {
+        world: Affine3A::from_translation(Vec3::splat(0.01)),
+        prims: vec![&cube],
+    }];
+    let near = |a: f32, b: f32| (a - b).abs() <= 1.0e-5 * b.abs().max(1.0e-3);
+    for (unit, edge) in [
+        (UnitLabel::Mm, 20.0),
+        (UnitLabel::Cm, 2.0),
+        (UnitLabel::M, 0.02),
+    ] {
+        let (bytes, written) = write(&parts, &options(unit, UpAxis::Y)).unwrap();
+        for axis in 0..3 {
+            assert!(written.min[axis].abs() <= 1.0e-5 * edge, "{unit:?}");
+            assert!(
+                near(written.max[axis], edge),
+                "{unit:?}: {}",
+                written.max[axis]
+            );
+        }
+        let largest = file_triangles(&bytes)
+            .iter()
+            .flat_map(|(_, points)| points.iter().map(|p| p.max_element()))
+            .fold(0.0f32, f32::max);
+        assert!(near(largest, edge), "{unit:?}: {largest}");
+    }
+    // mm で書いて m として開くと、1,000 倍の大きさになる（取り違えは外形で分かる）。
+    let (bytes, _) = write(&parts, &options(UnitLabel::Mm, UpAxis::Y)).unwrap();
+    let wrong = reopen(&bytes, UnitLabel::M, UpAxis::Y);
+    assert!(near(wrong.bounds.max.x, 20.0));
+    let right = reopen(&bytes, UnitLabel::Mm, UpAxis::Y);
+    assert!(near(right.bounds.max.x, 0.02));
+
+    // Z を上にすると、シーンの (x, y, z) はファイルの (x, −z, y) になる。
+    let parts = [StlPart {
+        world: Affine3A::from_translation(Vec3::new(0.11, 0.21, 0.31)),
+        prims: vec![&cube],
+    }];
+    let (_, written) = write(&parts, &options(UnitLabel::Mm, UpAxis::Z)).unwrap();
+    let expect_min = [100.0, -320.0, 200.0];
+    let expect_max = [120.0, -300.0, 220.0];
+    for axis in 0..3 {
+        assert!(
+            near(written.min[axis], expect_min[axis]),
+            "{:?}",
+            written.min
+        );
+        assert!(
+            near(written.max[axis], expect_max[axis]),
+            "{:?}",
+            written.max
+        );
+    }
+}
+
+#[test]
+fn mirrored_part_faces_outward() {
+    let cube = shapes::build(ShapeKind::Cube, 1.0);
+    let sphere = shapes::build(ShapeKind::Sphere, 1.0);
+    let center = Vec3::new(5.0, -2.0, 3.0);
+    for (name, scale) in [
+        ("そのまま", Vec3::ONE),
+        ("X を鏡写し", Vec3::new(-1.0, 1.0, 1.0)),
+        ("3軸を鏡写し", Vec3::new(-2.0, -1.0, -0.5)),
+        ("2軸を鏡写し", Vec3::new(-1.0, -1.0, 1.0)),
+    ] {
+        let world =
+            Affine3A::from_scale_rotation_translation(scale, Quat::from_rotation_y(0.7), center);
+        for prim in [&cube, &sphere] {
+            let parts = [StlPart {
+                world,
+                prims: vec![prim],
+            }];
+            let (bytes, _) = write(&parts, &options(UnitLabel::M, UpAxis::Y)).unwrap();
+            for (normal, [a, b, c]) in file_triangles(&bytes) {
+                // 法線は、書いた3点の並び（右ねじ）から出した向きと同じで、長さ 1。
+                let computed = (b - a).cross(c - a).normalize();
+                assert!(normal.dot(computed) > 0.999, "{name}");
+                assert!((normal.length() - 1.0).abs() < 1.0e-5, "{name}");
+                // 面は外を向く（形の中心から、面の重心へ向かう側）。
+                let outward = (a + b + c) / 3.0 - center;
+                assert!(normal.dot(outward) > 0.0, "{name}: 面が内を向いている");
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_area_triangles_are_left_out_and_counted() {
+    let mut cube = shapes::build(ShapeKind::Cube, 1.0);
+    let base = cube.vertices.len() as u32;
+    // とても小さな三角形。形状の時点では面積があるが、遠くへ置くと丸めで1点に潰れる。
+    for position in [[0.0, 0.0, 0.0], [1.0e-12, 0.0, 0.0], [0.0, 1.0e-12, 0.0]] {
+        cube.vertices.push(Vertex {
+            position,
+            normal: [0.0, 0.0, 1.0],
+        });
+    }
+    cube.indices.extend([base, base + 1, base + 2]);
+    // 形状の時点で面積 0（同じ頂点を2回、番号が範囲の外）。
+    cube.indices.extend([0, 0, 1]);
+    cube.indices.extend([0, 1, 77_777]);
+    let parts = [StlPart {
+        world: Affine3A::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+        prims: vec![&cube],
+    }];
+    assert_eq!(
+        survey(&parts, &options(UnitLabel::M, UpAxis::Y)).unwrap(),
+        15
+    );
+    let (bytes, written) = write(&parts, &options(UnitLabel::M, UpAxis::Y)).unwrap();
+    assert_eq!(
+        (written.triangles, written.degenerate, written.collapsed),
+        (12, 2, 1)
+    );
+    // ヘッダの数は、省いた後の数。長さも合う。
+    assert_eq!(u32::from_le_bytes(bytes[80..84].try_into().unwrap()), 12);
+    assert_eq!(bytes.len() as u64, file_len(12));
+    assert_eq!(
+        reopened_triangles(&reopen(&bytes, UnitLabel::M, UpAxis::Y)).len(),
+        12
+    );
+}
+
+#[test]
+fn same_input_same_bytes() {
+    let (sphere, cube, tilted, moved) = placed();
+    let parts = [
+        StlPart {
+            world: tilted,
+            prims: vec![&sphere, &cube],
+        },
+        StlPart {
+            world: moved,
+            prims: vec![&cube],
+        },
+    ];
+    let option = options(UnitLabel::Mm, UpAxis::Z);
+    let (first, _) = write(&parts, &option).unwrap();
+    let (second, _) = write(&parts, &option).unwrap();
+    assert_eq!(first, second);
+    // 途中から書いても（前に別のデータがあっても）、STL の部分は同じ。
+    let mut out = Cursor::new(vec![0xAAu8; 7]);
+    out.set_position(7);
+    write_stl(&mut out, &parts, &option, &mut |_| true).unwrap();
+    assert_eq!(&out.get_ref()[7..], &first[..]);
+    assert_eq!(out.position() as usize, 7 + first.len());
+    // 単位か向きが違えば、違うバイト列。
+    let (other, _) = write(&parts, &options(UnitLabel::Mm, UpAxis::Y)).unwrap();
+    assert_ne!(first, other);
+}
+
+#[test]
+fn header_has_no_solid_prefix() {
+    let cube = shapes::build(ShapeKind::Cube, 1.0);
+    let parts = [StlPart {
+        world: Affine3A::IDENTITY,
+        prims: vec![&cube],
+    }];
+    for (unit, unit_text) in [
+        (UnitLabel::M, "m"),
+        (UnitLabel::Cm, "cm"),
+        (UnitLabel::Mm, "mm"),
+    ] {
+        for (up, up_text) in [(UpAxis::Z, "Z"), (UpAxis::Y, "Y")] {
+            let (bytes, _) = write(&parts, &options(unit, up)).unwrap();
+            let text = format!("model-reviewer binary STL UNITS={unit_text} UP={up_text}");
+            // 決まった文字と 0 の詰め物だけ。日時もパスも名前も入らない。
+            assert_eq!(&bytes[..text.len()], text.as_bytes());
+            assert!(bytes[text.len()..80].iter().all(|byte| *byte == 0));
+            assert_eq!(&bytes[..80], &header(&options(unit, up))[..]);
+            assert!(!bytes.starts_with(b"solid"));
+        }
+    }
+}
+
+#[test]
+fn refusals_write_nothing_useful_and_say_why() {
+    let cube = shapes::build(ShapeKind::Cube, 1.0);
+    let option = options(UnitLabel::Mm, UpAxis::Z);
+    // 三角形が無い。
+    assert!(matches!(
+        write(&[], &option),
+        Err(StlWriteError::NoTriangles)
+    ));
+    let mut flat = cube.clone();
+    flat.indices = vec![0, 0, 1, 2, 2, 2];
+    let parts = [StlPart {
+        world: Affine3A::IDENTITY,
+        prims: vec![&flat],
+    }];
+    assert!(matches!(
+        write(&parts, &option),
+        Err(StlWriteError::NoTriangles)
+    ));
+
+    // 座標が読み込みの上限（1e18）を超える。mm にすると 1,000 倍になる分も数える。書く前に断る。
+    for world in [
+        Affine3A::from_translation(Vec3::new(0.0, 2.0e15, 0.0)),
+        Affine3A::from_scale(Vec3::splat(f32::NAN)),
+        Affine3A::from_translation(Vec3::new(f32::INFINITY, 0.0, 0.0)),
+    ] {
+        let parts = [StlPart {
+            world,
+            prims: vec![&cube],
+        }];
+        assert!(matches!(
+            survey(&parts, &option),
+            Err(StlWriteError::CoordOutOfRange)
+        ));
+        let mut out = Cursor::new(Vec::new());
+        let result = write_stl(&mut out, &parts, &option, &mut |_| true);
+        assert!(matches!(result, Err(StlWriteError::CoordOutOfRange)));
+        assert!(out.get_ref().is_empty(), "断るときは1バイトも書かない");
+    }
+    // m なら同じ場所でも収まる。
+    let parts = [StlPart {
+        world: Affine3A::from_translation(Vec3::new(0.0, 2.0e15, 0.0)),
+        prims: vec![&cube],
+    }];
+    assert!(survey(&parts, &options(UnitLabel::M, UpAxis::Z)).is_ok());
+}
+
+#[test]
+fn progress_counts_source_triangles_and_can_cancel() {
+    let sphere = shapes::build(ShapeKind::Sphere, 1.0);
+    let per_part = (sphere.indices.len() / 3) as u64;
+    let parts: Vec<StlPart<'_>> = (0..150)
+        .map(|i| StlPart {
+            world: Affine3A::from_translation(Vec3::new(i as f32 * 2.0, 0.0, 0.0)),
+            prims: vec![&sphere],
+        })
+        .collect();
+    let total = per_part * 150;
+    assert!(total > 2 * 65_536, "進み具合が途中で2回以上届く大きさ");
+    let option = options(UnitLabel::Mm, UpAxis::Z);
+
+    let mut seen = Vec::new();
+    let mut out = Cursor::new(Vec::new());
+    let written = write_stl(&mut out, &parts, &option, &mut |done| {
+        seen.push(done);
+        true
+    })
+    .unwrap();
+    assert_eq!(written.triangles, total);
+    assert!(seen.len() >= 3);
+    assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert_eq!(seen.last().copied(), Some(total));
+
+    // 偽を返すと、そこでやめる。
+    let mut calls = 0;
+    let mut out = Cursor::new(Vec::new());
+    let result = write_stl(&mut out, &parts, &option, &mut |_| {
+        calls += 1;
+        false
+    });
+    assert!(matches!(result, Err(StlWriteError::Cancelled)));
+    assert_eq!(calls, 1);
+}

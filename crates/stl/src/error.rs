@@ -41,9 +41,55 @@ impl StlError {
     }
 }
 
+/// STL を書けない理由。`message_ja` が利用者に出す文。
+#[derive(Debug, thiserror::Error)]
+pub enum StlWriteError {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("no triangles")]
+    NoTriangles,
+    #[error("too many triangles")]
+    TooManyTriangles,
+    #[error("coordinate out of range")]
+    CoordOutOfRange,
+    #[error("cancelled")]
+    Cancelled,
+}
+
+impl StlWriteError {
+    /// 利用者に出す文。
+    pub fn message_ja(&self) -> String {
+        match self {
+            Self::Io(err) => format!("STL を書けませんでした（{}）", err.kind()),
+            Self::NoTriangles => "面積のある三角形が無いため、STL を書けません".to_owned(),
+            Self::TooManyTriangles => {
+                "三角形が多すぎて、STL に書けません（約 42 億枚まで）".to_owned()
+            }
+            Self::CoordOutOfRange => {
+                "座標が大きすぎるか数として表せないため、STL に書けません".to_owned()
+            }
+            Self::Cancelled => "STL の書き出しをやめました".to_owned(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_write_error_has_a_japanese_message() {
+        let all = [
+            StlWriteError::Io(std::io::Error::other("x")),
+            StlWriteError::NoTriangles,
+            StlWriteError::TooManyTriangles,
+            StlWriteError::CoordOutOfRange,
+            StlWriteError::Cancelled,
+        ];
+        for error in all {
+            assert!(error.message_ja().contains("STL"));
+        }
+    }
 
     #[test]
     fn every_error_has_a_japanese_message() {

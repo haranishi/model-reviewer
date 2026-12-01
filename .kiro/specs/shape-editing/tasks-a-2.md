@@ -29,7 +29,8 @@
   - _Boundary: `core/src/{align,lib}.rs`、`app/src/session/{align,mod}.rs`、`app/src/ui/{align,mod,ids}.rs`、`app/src/command.rs`、`app/e2e/`、`app/tests/`_ ／ _Depends: S3_ ／ _Requirements: 4.6, 4.7_
 
 - [ ] 4. STL で渡す・角度と円を測る
-- [ ] 4.1 X1 閉じた形の検査と、STL を書く処理（[design-a-stl.md](design-a-stl.md) の「書くもの」「同じバイト列」「検査」）
+- [x] 4.1 X1 閉じた形の検査と、STL を書く処理（[design-a-stl.md](design-a-stl.md) の「書くもの」「同じバイト列」「検査」）
+  - 済み（2026-12-01）: 全 974 件（`core/tests/solid.rs` 6、`stl/tests/write.rs` 8、`error.rs` 1）。GPU の 70 件と、自動操作 40 本（既存 35 本を含む）も通した。書く前の確かめ（`survey`）は、形状の外形の8つの角で座標の上限を見る。進み具合は 65,536 枚ごとに知らせ、偽が返ればやめる。試験名は目安から変えたものがある（`removing_one_triangle_leaves_three_open_edges`、`zero_area_triangles_are_left_out_and_counted` など）
   - `core::solid`（辺の向きの差、体積、作業領域の上限）と `stl::write`（換算、面の向き、鏡写し、面積 0 の除外、ヘッダ、数の書き戻し）。画面にはつながない
   - 追加する試験（単体）: `core/tests/solid.rs`（新規）と `stl/tests/write.rs`（新規）。[design-a-testing.md](design-a-testing.md) の「閉じた形」「STL を書く」の行の全部。試験名の目安: `shapes_are_closed_and_plane_is_open`、`split_by_material_is_closed_together`、`small_budget_gives_the_same_report`、`written_file_reopens_within_1e_6`、`twenty_mm_box_has_coordinate_twenty`、`mirrored_part_faces_outward`、`same_input_same_bytes`、`header_has_no_solid_prefix`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core --test solid`、`cargo test -p model-reviewer-stl --test write`

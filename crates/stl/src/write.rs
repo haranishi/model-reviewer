@@ -1,0 +1,230 @@
+//! バイナリ STL を書く。三角形の列を受け取り、座標を換算して 50 バイトずつ並べる。
+//! 文書も画面も知らない。
+//!
+//! 約束:
+//! - 書く座標は「上の向きの回転の逆 × ワールドの座標 ÷ 単位のメートル数」。回転と倍率は、読み込みと
+//!   同じ `UpAxis::rotation` と `UnitLabel::meters` を使う。倍精度で計算し、最後に1回だけ丸める。
+//! - 面の向きは、書く座標の3点から計算する。ワールド行列が鏡写しなら、2点目と3点目を入れ替える。
+//! - 面積 0 の三角形は書かない。三角形の数は、書き終えてからヘッダの後ろへ書き戻す。
+//! - 同じ入力からは同じバイト列になる。ヘッダは決まった文字と 0 だけで、日時やパスを入れない。
+
+use std::io::{Seek, SeekFrom, Write};
+
+use glam::{Affine3A, DAffine3, DMat3, DVec3};
+use model_reviewer_core::math::Aabb;
+use model_reviewer_core::scene::Primitive;
+use model_reviewer_core::units::{UnitLabel, UpAxis};
+
+use crate::detect::{BINARY_MIN_BYTES, BINARY_TRIANGLE_BYTES};
+use crate::{COORD_LIMIT, StlWriteError};
+
+/// ヘッダの長さ。
+const HEADER_BYTES: usize = 80;
+/// 何枚ごとに進み具合を知らせるか。
+const PROGRESS_EVERY: u64 = 1 << 16;
+/// まとめて書く量（三角形の数）。
+const CHUNK_TRIANGLES: usize = 1 << 12;
+
+/// 書くときの単位と上の向き。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StlWriteOptions {
+    pub unit: UnitLabel,
+    pub up: UpAxis,
+}
+
+/// 書く部品1つ。`prims` は描画の順。
+#[derive(Clone, Debug)]
+pub struct StlPart<'a> {
+    pub world: Affine3A,
+    pub prims: Vec<&'a Primitive>,
+}
+
+/// 書いた結果。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StlWritten {
+    /// 書いた三角形の数。
+    pub triangles: u64,
+    /// 形状の時点で面積 0 だったので省いた数。
+    pub degenerate: u64,
+    /// 座標の丸めで面積 0 になったので省いた数。
+    pub collapsed: u64,
+    /// 書いた座標での外形。
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+/// 三角形 `triangles` 枚のファイルの長さ（`84 + 50 × 数`）。
+pub fn file_len(triangles: u64) -> u64 {
+    BINARY_MIN_BYTES as u64 + BINARY_TRIANGLE_BYTES * triangles
+}
+
+fn unit_name(unit: UnitLabel) -> &'static str {
+    match unit {
+        UnitLabel::M => "m",
+        UnitLabel::Cm => "cm",
+        UnitLabel::Mm => "mm",
+    }
+}
+
+fn up_name(up: UpAxis) -> &'static str {
+    match up {
+        UpAxis::Z => "Z",
+        UpAxis::Y => "Y",
+    }
+}
+
+/// ヘッダの 80 バイト。`model-reviewer binary STL UNITS=mm UP=Z` と 0 の詰め物。
+/// 先頭を `solid` で始めない（ASCII と取り違えられる）。
+pub fn header(options: &StlWriteOptions) -> [u8; HEADER_BYTES] {
+    let text = format!(
+        "model-reviewer binary STL UNITS={} UP={}",
+        unit_name(options.unit),
+        up_name(options.up)
+    );
+    let mut out = [0u8; HEADER_BYTES];
+    out[..text.len()].copy_from_slice(text.as_bytes());
+    out
+}
+
+/// ワールドの座標から、書く座標へ（倍精度）。
+fn to_file(world: &Affine3A, options: &StlWriteOptions) -> DAffine3 {
+    let rotation = DMat3::from_cols_array(&options.up.rotation().to_cols_array().map(f64::from));
+    // 回転の逆は転置。倍率は 1 ÷ メートル数（1・100・1000 になる）。
+    let back = rotation.transpose() * (1.0 / options.unit.meters());
+    DAffine3::from_mat3(back) * DAffine3::from_cols_array(&world.to_cols_array().map(f64::from))
+}
+
+/// 書く前の確かめ。形状の外形の8つの角を書く座標に直し、有限で、読み込みの上限に収まることを見る
+/// （頂点は外形の中にあるので、角が収まれば全部が収まる）。返すのは、元の三角形の数。
+pub fn survey(parts: &[StlPart<'_>], options: &StlWriteOptions) -> Result<u64, StlWriteError> {
+    let mut triangles = 0u64;
+    for part in parts {
+        let matrix = to_file(&part.world, options);
+        if !matrix.is_finite() {
+            return Err(StlWriteError::CoordOutOfRange);
+        }
+        for prim in &part.prims {
+            triangles += (prim.indices.len() / 3) as u64;
+            let bounds: Aabb = prim.local_aabb;
+            if bounds.is_empty() {
+                continue;
+            }
+            for corner in 0..8u8 {
+                let pick = |bit: u8, axis: usize| {
+                    f64::from(if corner & bit == 0 {
+                        bounds.min[axis]
+                    } else {
+                        bounds.max[axis]
+                    })
+                };
+                let point = matrix.transform_point3(DVec3::new(pick(1, 0), pick(2, 1), pick(4, 2)));
+                if !point.is_finite() || point.abs().max_element() > f64::from(COORD_LIMIT) {
+                    return Err(StlWriteError::CoordOutOfRange);
+                }
+            }
+        }
+    }
+    if triangles > u64::from(u32::MAX) {
+        return Err(StlWriteError::TooManyTriangles);
+    }
+    Ok(triangles)
+}
+
+fn double(p: [f32; 3]) -> DVec3 {
+    DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
+}
+
+fn has_area(a: DVec3, b: DVec3, c: DVec3) -> Option<DVec3> {
+    let cross = (b - a).cross(c - a);
+    let length = cross.length();
+    (length > 0.0 && length.is_finite()).then(|| cross / length)
+}
+
+/// `parts` の三角形を、部品の順・描画の順・三角形の順に書く。`progress` には済んだ元の三角形の数を
+/// 渡し、偽が返ったらやめる（`Cancelled`）。書いた三角形が無ければ `NoTriangles`。
+/// 途中で誤りになったときの `out` の中身は決めない（呼ぶ側が一時ファイルを捨てる）。
+pub fn write_stl<W: Write + Seek>(
+    out: &mut W,
+    parts: &[StlPart<'_>],
+    options: &StlWriteOptions,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<StlWritten, StlWriteError> {
+    survey(parts, options)?;
+    let start = out.stream_position()?;
+    out.write_all(&header(options))?;
+    out.write_all(&0u32.to_le_bytes())?;
+
+    let record = BINARY_TRIANGLE_BYTES as usize;
+    let mut chunk: Vec<u8> = Vec::with_capacity(CHUNK_TRIANGLES * record);
+    let (mut written, mut degenerate, mut collapsed, mut done) = (0u64, 0u64, 0u64, 0u64);
+    let mut bounds = Aabb::empty();
+    for part in parts {
+        let matrix = to_file(&part.world, options);
+        let mirrored = part.world.matrix3.determinant() < 0.0;
+        for prim in &part.prims {
+            for tri in prim.indices.as_chunks::<3>().0 {
+                done += 1;
+                if done % PROGRESS_EVERY == 0 && !progress(done) {
+                    return Err(StlWriteError::Cancelled);
+                }
+                let at = |i: u32| prim.vertices.get(i as usize).map(|v| double(v.position));
+                let (Some(a), Some(b), Some(c)) = (at(tri[0]), at(tri[1]), at(tri[2])) else {
+                    degenerate += 1;
+                    continue;
+                };
+                if has_area(a, b, c).is_none() {
+                    degenerate += 1;
+                    continue;
+                }
+                let (b, c) = if mirrored { (c, b) } else { (b, c) };
+                // 最後に1回だけ単精度へ丸める。
+                let points = [a, b, c].map(|p| matrix.transform_point3(p).as_vec3());
+                if points.iter().any(|p| !p.is_finite()) {
+                    return Err(StlWriteError::CoordOutOfRange);
+                }
+                let [fa, fb, fc] = points.map(|p| p.as_dvec3());
+                let Some(normal) = has_area(fa, fb, fc) else {
+                    collapsed += 1;
+                    continue;
+                };
+                if written == u64::from(u32::MAX) {
+                    return Err(StlWriteError::TooManyTriangles);
+                }
+                for value in normal.as_vec3().to_array() {
+                    chunk.extend_from_slice(&value.to_le_bytes());
+                }
+                for point in points {
+                    bounds.min = bounds.min.min(point);
+                    bounds.max = bounds.max.max(point);
+                    for value in point.to_array() {
+                        chunk.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                chunk.extend_from_slice(&[0, 0]);
+                written += 1;
+                if chunk.len() >= CHUNK_TRIANGLES * record {
+                    out.write_all(&chunk)?;
+                    chunk.clear();
+                }
+            }
+        }
+    }
+    out.write_all(&chunk)?;
+    if written == 0 {
+        return Err(StlWriteError::NoTriangles);
+    }
+    // 省いた後の数を、ヘッダの後ろへ書き戻す。
+    let end = out.stream_position()?;
+    out.seek(SeekFrom::Start(start + HEADER_BYTES as u64))?;
+    out.write_all(&(written as u32).to_le_bytes())?;
+    out.seek(SeekFrom::Start(end))?;
+    out.flush()?;
+    progress(done);
+    Ok(StlWritten {
+        triangles: written,
+        degenerate,
+        collapsed,
+        min: bounds.min.to_array(),
+        max: bounds.max.to_array(),
+    })
+}

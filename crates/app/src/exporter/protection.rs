@@ -282,6 +282,52 @@ mod tests {
         temp.commit(target, approved)
     }
 
+    /// 一時ファイルは本人だけが読める許可で作り、確定のときに、元のファイルの許可（新しい
+    /// 保存先なら既定の許可）を付ける。
+    #[cfg(unix)]
+    #[test]
+    fn the_temp_file_is_private_until_it_is_committed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = scratch("private-temp");
+        // 既定の許可（umask で決まる）は、ふつうに作ったファイルで知る。
+        let plain = dir.join("plain");
+        fs::write(&plain, b"").unwrap();
+        for original in [None, Some(0o640), Some(0o600), Some(0o664)] {
+            let target = dir.join("out.glb");
+            let _ = fs::remove_file(&target);
+            if let Some(original) = original {
+                fs::write(&target, b"old").unwrap();
+                fs::set_permissions(&target, fs::Permissions::from_mode(original)).unwrap();
+            }
+            let approved = Approved::read(&target).unwrap();
+            let (mut file, temp) = create_temp(&target).unwrap();
+            file.write_all(b"new").unwrap();
+            let written = fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+                .unwrap();
+            assert_eq!(mode(&written), 0o600, "書いている間の許可が広い");
+            drop(file);
+            temp.commit(&target, &approved).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert_eq!(
+                mode(&target),
+                original.unwrap_or(mode(&plain)),
+                "{original:?}"
+            );
+        }
+        // 状態・レビュー・終了報告の確定（`replace`）は、今までどおり既定の許可にする。
+        let state = dir.join("state.json");
+        let (file, temp) = create_temp(&state).unwrap();
+        drop(file);
+        temp.replace(&state).unwrap();
+        assert_eq!(mode(&state), mode(&plain));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// 更新時刻を保ったまま大きさが変わったファイルは、選んだ版とは別の版として扱う。
     #[test]
     fn a_version_with_the_same_time_and_another_size_is_not_replaced() {

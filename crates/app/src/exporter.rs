@@ -542,6 +542,7 @@ pub(crate) struct TempFile {
 
 impl TempFile {
     pub(crate) fn replace(mut self, destination: &Path) -> io::Result<()> {
+        give_default_mode(&self.path);
         fs::rename(&self.path, destination)?;
         self.armed = false;
         Ok(())
@@ -576,16 +577,20 @@ impl TempFile {
             if !approved.still_holds(destination, look) {
                 return Err(ExportFailure::DestinationChanged);
             }
-            // 置き換えるファイルの権限（読み書きの許可）を引き継ぐ。一時ファイルは作った時の
-            // 既定の権限なので、そのまま付け替えると、絞ってあった許可が広がる。引き継げない
-            // 保存先では、既定のまま置き換える。
-            if let Ok(meta) = fs::metadata(destination) {
-                let _ = fs::set_permissions(&self.path, meta.permissions());
+            // 置き換えるファイルの権限（読み書きの許可）を引き継ぐ。一時ファイルは本人だけが
+            // 読める許可で作ってあり、確定の直前にここで元の許可を付ける。元の許可を読めない
+            // 保存先では、新しいファイルの既定にする。付けられなければ、絞ったまま置き換える。
+            match fs::metadata(destination) {
+                Ok(meta) => {
+                    let _ = fs::set_permissions(&self.path, meta.permissions());
+                }
+                Err(_) => give_default_mode(&self.path),
             }
             fs::rename(&self.path, destination).map_err(failed)?;
             self.armed = false;
             return Ok(());
         }
+        give_default_mode(&self.path);
         match fs::hard_link(&self.path, destination) {
             // 同じ中身に名前が2つ付いた。一時ファイルの名前は `Drop` が消す。
             Ok(()) => Ok(()),
@@ -613,6 +618,37 @@ impl Drop for TempFile {
     }
 }
 
+/// 一時ファイルに、新しく作るファイルの既定の許可（umask で決まる）を付ける。新しい保存先へ
+/// 確定する直前に呼ぶ。標準ライブラリに umask を読む手段が無いので、最初の1回だけ、同じ
+/// フォルダに空の見本を既定の許可で作って読む。読めなければ、絞ったまま（本人だけ）にする。
+#[cfg(unix)]
+fn give_default_mode(temp: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let mode = MODE.get().copied().or_else(|| {
+        let mut probe = temp.as_os_str().to_owned();
+        probe.push(".mode");
+        let probe = PathBuf::from(probe);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .ok()?;
+        let mode = file
+            .metadata()
+            .map(|meta| meta.permissions().mode() & 0o777);
+        drop(file);
+        let _ = fs::remove_file(&probe);
+        Some(*MODE.get_or_init(|| mode.unwrap_or(0o600)))
+    });
+    if let Some(mode) = mode {
+        let _ = fs::set_permissions(temp, fs::Permissions::from_mode(mode));
+    }
+}
+
+#[cfg(not(unix))]
+fn give_default_mode(_temp: &Path) {}
+
 pub(crate) fn create_temp(destination: &Path) -> Result<(File, TempFile), String> {
     let parent = destination
         .parent()
@@ -628,7 +664,13 @@ pub(crate) fn create_temp(destination: &Path) -> Result<(File, TempFile), String
         tmp_name.push(name);
         tmp_name.push(format!(".{pid}.{seq}.tmp"));
         let path = parent.join(tmp_name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // 書いている間と検査の間、中身をほかの利用者に読ませない（元のファイルが絞ってあっても、
+        // 既定の許可で作ると、確定までの間は広い許可で置かれる）。確定のときに許可を付け直す。
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
             Ok(file) => return Ok((file, TempFile { path, armed: true })),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => {

@@ -66,11 +66,21 @@ fn edits_for(doc: &Document, roots: &[NodeId], offsets: &[Vec3]) -> Option<Vec<E
         let node = doc.node(root)?;
         let in_parent = match node.parent.and_then(|parent| doc.node(parent)) {
             Some(parent) => {
-                let det = parent.world.matrix3.determinant();
-                if !det.is_finite() || det.abs() < 1.0e-20 {
+                // 倍精度で逆にする。小さいだけの倍率（1e-7 倍の親など）は断らない。
+                let world = glam::DMat3::from_cols_array(
+                    &glam::Mat3::from(parent.world.matrix3)
+                        .to_cols_array()
+                        .map(f64::from),
+                );
+                let det = world.determinant();
+                if !det.is_finite() || det == 0.0 {
                     return None;
                 }
-                parent.world.matrix3.inverse() * glam::Vec3A::from(offset)
+                let moved = (world.inverse() * offset.as_dvec3()).as_vec3();
+                if !moved.is_finite() {
+                    return None;
+                }
+                glam::Vec3A::from(moved)
             }
             None => glam::Vec3A::from(offset),
         };

@@ -21,8 +21,9 @@ pub enum Anchor {
 }
 
 /// これより小さい差（外形の位置と大きさに対する比）は、合っているものとして扱う。単精度の
-/// 外形は、動かして作り直すと最後の数桁が動く。
-const SAME: f32 = 4.0e-6;
+/// 外形は、動かして作り直すと最後の桁が動く。単精度の刻みの 4 倍にする（広く取ると、遠い所で
+/// 表せる差まで「そろっている」と答える）。
+const SAME: f32 = 4.0 * f32::EPSILON;
 
 fn anchor_of(bounds: Aabb, axis: usize, anchor: Anchor) -> f32 {
     match anchor {
@@ -158,6 +159,11 @@ mod tests {
         let near = boxed([100.00001, 0.0, 0.0], [103.0, 1.0, 1.0]);
         let offsets = align_offsets(base, &[near], Axis::X, Anchor::Min);
         assert_eq!(offsets, [Vec3::ZERO]);
+        // 遠い所でも、単精度で表せる差は動かす（前は、X = 1,000,000 で 1 m の差を同じと見た）。
+        let far_base = boxed([1.0e6, 0.0, 0.0], [1.0e6 + 2.0, 1.0, 1.0]);
+        let far = boxed([1.0e6 + 1.0, 0.0, 0.0], [1.0e6 + 3.0, 1.0, 1.0]);
+        let offsets = align_offsets(far_base, &[far], Axis::X, Anchor::Min);
+        assert_eq!(offsets, [Vec3::new(-1.0, 0.0, 0.0)]);
         // 0 の近くでは、外形の大きさを物差しにする。
         let low = boxed([0.0, 1.0e-7, 0.0], [1.0, 1.0, 1.0]);
         assert_eq!(floor_offsets(&[low], 0.0), [Vec3::ZERO]);

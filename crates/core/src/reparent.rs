@@ -378,11 +378,12 @@ fn keeps_place(parent_world: &Affine3A, local: &Affine3A, world: &Affine3A) -> b
             .all(|(axis, got)| (got - *axis).length() <= TOLERANCE * size)
 }
 
-/// 逆行列。行列式が 0（大きさ 0）か有限でなければ `None`。
+/// 逆行列。行列式が 0（大きさ 0）か、逆行列が有限でなければ `None`。小さいだけの倍率は断らない
+/// （移した後に位置を保てるかは、`keeps_place` が別に確かめる）。
 fn invert(world: &Affine3A) -> Option<DAffine3> {
     let double = to_double(world);
     let det = double.matrix3.determinant();
-    if !det.is_finite() || det.abs() < 1.0e-30 {
+    if !det.is_finite() || det == 0.0 {
         return None;
     }
     let inverse = double.inverse();
@@ -647,6 +648,34 @@ mod tests {
         ] {
             assert!(refusal.message_ja().contains("「台」"), "{refusal:?}");
         }
+    }
+
+    #[test]
+    fn a_very_small_parent_is_not_taken_for_zero_size() {
+        // 一様に 1e-11 倍の親。行列式は 1e-33 だが、逆行列は有限で、位置も保てる。
+        let small = Affine3A::from_scale(Vec3::splat(1.0e-11));
+        let doc = doc_of(
+            &[
+                ("小さな親", None, small),
+                ("部品", None, Affine3A::IDENTITY),
+            ],
+            &[1],
+            SourceFacts::default(),
+        );
+        let moved = into_parent(&doc, &[NodeId(1)], Some(NodeId(0))).expect("移せる");
+        let scale = moved[0].after.matrix3.x_axis.x;
+        assert!((scale / 1.0e11 - 1.0).abs() < 1.0e-5, "{scale}");
+        // 大きさ 0 の親は、今までどおり断る。
+        let zero = Affine3A::from_scale(Vec3::new(1.0, 0.0, 1.0));
+        let doc = doc_of(
+            &[
+                ("つぶれた親", None, zero),
+                ("部品", None, Affine3A::IDENTITY),
+            ],
+            &[1],
+            SourceFacts::default(),
+        );
+        assert!(into_parent(&doc, &[NodeId(1)], Some(NodeId(0))).is_err());
     }
 
     #[test]

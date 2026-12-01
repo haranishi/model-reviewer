@@ -1588,6 +1588,37 @@ fn grouped_and_reparented_parts_export_reopen_and_export_again() {
     assert_eq!(names(&restored), base_names);
 }
 
+/// 在るファイルを置き換えても、読み書きの許可は変わらない。リンクを保存先にしたら、リンクは
+/// リンクのままで、先のファイルが新しくなる。
+#[cfg(unix)]
+#[test]
+fn replacing_keeps_the_mode_and_writes_through_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("mode-and-link");
+    let (mut session, _) = open_glb(&dir, "in.glb", &sample_glb());
+    let real = dir.join("real.glb");
+    let link = dir.join("link.glb");
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_file(&real);
+    std::fs::write(&real, b"old").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    session.apply(Command::ExportGlb(link.clone()));
+    pump_export(&mut session);
+    assert_eq!(session.export_error(), None);
+    let is_link = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    };
+    assert!(is_link(&link) && !is_link(&real));
+    let meta = std::fs::metadata(&real).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert!(model_reviewer_gltf::load_glb(&std::fs::read(&real).unwrap()).is_ok());
+    assert!(!has_tmp_files(&dir));
+}
+
 /// ほかのシーンも使う枝の写しは、新しいノードとして書き出すので、その中は変えられる。写しの
 /// 中の部品を消して書き出しても、ほかのシーンから届くノードは変わらない。
 #[test]

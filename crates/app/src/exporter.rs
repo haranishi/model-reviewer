@@ -495,6 +495,16 @@ fn any_same_file(files: &[PathBuf], target: &Path, destination: &Path) -> bool {
 }
 
 fn resolve_destination(target: &Path) -> Result<PathBuf, ExportFailure> {
+    // リンクを選んだら、リンクの先のファイルへ書く。名前の付け替えはリンクそのものを置き換える
+    // ので、たどらないと、リンクが通常のファイルに変わり、先のファイルは古いまま残る。
+    if fs::symlink_metadata(target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return fs::canonicalize(target).map_err(|err| {
+            ExportFailure::Io(format!(
+                "保存先のリンクの先を確認できません（{}）",
+                loader::io_error_ja(&err)
+            ))
+        });
+    }
     let Some(file_name) = target.file_name() else {
         return Err(ExportFailure::Io(
             "保存先のファイル名がありません".to_owned(),
@@ -553,6 +563,12 @@ impl TempFile {
             // 付け替えは別の操作なので、その間に書き換えられたファイルは守れない。
             if !approved.still_holds(destination, look) {
                 return Err(ExportFailure::DestinationChanged);
+            }
+            // 置き換えるファイルの権限（読み書きの許可）を引き継ぐ。一時ファイルは作った時の
+            // 既定の権限なので、そのまま付け替えると、絞ってあった許可が広がる。引き継げない
+            // 保存先では、既定のまま置き換える。
+            if let Ok(meta) = fs::metadata(destination) {
+                let _ = fs::set_permissions(&self.path, meta.permissions());
             }
             fs::rename(&self.path, destination).map_err(failed)?;
             self.armed = false;

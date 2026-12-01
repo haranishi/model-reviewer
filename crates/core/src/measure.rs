@@ -84,9 +84,11 @@ const DEGENERATE: f64 = 1.0e-6;
 /// 同じ場所のしきい値。座標の大きさに対する、単精度の刻みの数倍。
 const SAME_POINT: f64 = 4.0 * f32::EPSILON as f64;
 
-/// 2点が、座標の大きさに対して単精度で区別できないほど近いか。
+/// 2点が、単精度で区別できないほど近いか。成分ごとに、その成分の大きさに対する刻みで比べる。
+/// 一番大きい成分の刻みで全部を比べると、遠くにある部品の上の、小さい成分だけが違う2点
+/// （x が 1,000,000 で z が 0 と 0.001 など。単精度で別の点）を同じ場所と見てしまう。
 fn same_point(p: DVec3, q: DVec3) -> bool {
-    (p - q).length() <= SAME_POINT * p.abs().max_element().max(q.abs().max_element())
+    (0..3).all(|axis| (p[axis] - q[axis]).abs() <= SAME_POINT * p[axis].abs().max(q[axis].abs()))
 }
 
 /// 3点が値を決められる並びかを確かめ、(a − b, c − b) を倍精度で返す。
@@ -112,18 +114,40 @@ pub fn angle_deg(a: Vec3, vertex: Vec3, c: Vec3) -> Result<f32, MeasureError> {
     Ok(u.cross(v).length().atan2(u.dot(v)).to_degrees() as f32)
 }
 
-/// 3点を通る円。
+/// 3点を通る円。点を渡す順（クリックの順）が違っても、同じ3点なら結果は1ビットも変わらない。
+///
+/// 3点を座標の順に並べ直し、一番長い辺の向かいの点（一番大きい角）を頂点にして計算する。
+/// 渡された2番目の点を頂点にすると、細長い三角形で、順によって「一直線」と断ったり通したり
+/// する。向きも順で裏返るので、法線は、一番大きい成分が正になる向きにそろえる。
 pub fn circle_through(a: Vec3, b: Vec3, c: Vec3) -> Result<Circle, MeasureError> {
+    let mut points = [a, b, c];
+    points.sort_by(|p, q| {
+        p.x.total_cmp(&q.x)
+            .then(p.y.total_cmp(&q.y))
+            .then(p.z.total_cmp(&q.z))
+    });
+    let side = |p: Vec3, q: Vec3| (p.as_dvec3() - q.as_dvec3()).length_squared();
+    let [p0, p1, p2] = points;
+    let (far0, far1, far2) = (side(p1, p2), side(p0, p2), side(p0, p1));
+    let (a, b, c) = if far0 >= far1 && far0 >= far2 {
+        (p1, p0, p2)
+    } else if far1 >= far2 {
+        (p0, p1, p2)
+    } else {
+        (p0, p2, p1)
+    };
     let (u, v) = checked_arms(a, b, c)?;
     // b を原点にした外心: ((|u|² v − |v|² u) × (u × v)) / (2 |u × v|²)。
     let n = u.cross(v);
     let offset =
         (v * u.length_squared() - u * v.length_squared()).cross(n) / (2.0 * n.length_squared());
     let center = b.as_dvec3() + offset;
+    let normal = n.normalize();
+    let lead = normal.abs().max_position();
     let circle = Circle {
         center: center.as_vec3(),
         diameter: (offset.length() * 2.0) as f32,
-        normal: n.normalize().as_vec3(),
+        normal: if normal[lead] < 0.0 { -normal } else { normal }.as_vec3(),
     };
     if circle.center.is_finite() && circle.diameter.is_finite() && circle.normal.is_finite() {
         Ok(circle)
@@ -495,6 +519,57 @@ mod tests {
         let far = Vec3::new(1000.0, -2000.0, 500.0);
         let obtuse = angle_deg(far + Vec3::X, far, far + Vec3::new(-1.0, 1.0, 0.0)).unwrap();
         assert!((obtuse - 135.0).abs() < 1.0e-3, "{obtuse}");
+    }
+
+    /// 同じ3点なら、渡す順が違っても、円（または断る理由）は1ビットも変わらない。細長い
+    /// 三角形（近い2点と遠い1点）は、どの順でも円が決まる。
+    #[test]
+    fn circle_does_not_depend_on_the_order_of_the_points() {
+        let orders = |p: [Vec3; 3]| {
+            [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+                .map(|[i, j, k]| circle_through(p[i], p[j], p[k]))
+        };
+        let bits = |circle: &Circle| {
+            let c = circle.center.to_array().map(f32::to_bits);
+            let n = circle.normal.to_array().map(f32::to_bits);
+            (c, n, circle.diameter.to_bits())
+        };
+        let thin = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0e-5, 0.0, 0.0),
+            Vec3::new(0.0, 500.0, 0.25),
+        ];
+        let skew = [
+            Vec3::new(3.0, -1.0, 2.0),
+            Vec3::new(-4.5, 0.25, 7.0),
+            Vec3::new(0.5, 9.0, -6.0),
+        ];
+        for points in [thin, skew] {
+            let all = orders(points);
+            let first = all[0].as_ref().expect("円が決まる");
+            for other in &all {
+                assert_eq!(bits(other.as_ref().expect("円が決まる")), bits(first));
+            }
+        }
+        // 一直線の3点は、どの順でも同じ理由で断る。
+        let line = [Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0), Vec3::new(3.0, 3.0, 0.0)];
+        for result in orders(line) {
+            assert_eq!(result, Err(MeasureError::Collinear));
+        }
+        // 遠くにある部品の上の、小さい成分だけが違う2点は、別の点として扱う。
+        let far = [
+            Vec3::new(1.0e6, 0.0, 0.0),
+            Vec3::new(1.0e6, 0.0, 1.0e-3),
+            Vec3::new(1.0e6, 1.0e-3, 0.0),
+        ];
+        let circle = circle_through(far[0], far[1], far[2]).expect("別の3点");
+        assert!((circle.diameter - 2.0f32.sqrt() * 1.0e-3).abs() < 1.0e-7);
+        // 全部の成分が刻みの中なら、同じ場所。
+        let same = Vec3::new(1.0e6 + 0.0625, 0.0, 0.0);
+        assert_eq!(
+            circle_through(far[0], same, far[2]),
+            Err(MeasureError::SamePlace)
+        );
     }
 
     #[test]

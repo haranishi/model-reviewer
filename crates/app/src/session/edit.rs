@@ -641,15 +641,20 @@ pub(super) fn execute(session: &mut Session, step: Step) -> Option<Applied> {
         );
         return None;
     }
-    let batch = step.edits.iter().any(|edit| {
-        matches!(
-            edit,
-            Edit::RemoveMany { .. } | Edit::InsertMany { .. } | Edit::MoveNodes { .. }
-        )
-    });
+    // 文書の表を作り直す編集の数（1回の操作に何個も入ることがある。ばらす対象が多いときなど）。
+    let batch = step
+        .edits
+        .iter()
+        .filter(|edit| {
+            matches!(
+                edit,
+                Edit::RemoveMany { .. } | Edit::InsertMany { .. } | Edit::MoveNodes { .. }
+            )
+        })
+        .count() as u64;
     match session.history.execute(step, doc, review) {
         Ok((applied, pushed)) => {
-            session.metrics.batch_rebuilds += u64::from(batch);
+            session.metrics.batch_rebuilds += batch;
             after_applied(session, &applied, Origin::Fresh, before);
             note_pushed(session, pushed);
             Some(applied)

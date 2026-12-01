@@ -71,10 +71,9 @@ impl SelectionCache {
                 self.dim.clear();
                 self.primary = list.selected_ranges(selected);
             } else {
-                self.dim = list.selected_ranges(selected);
-                for range in others.iter() {
-                    self.dim.extend(list.selected_ranges(range));
-                }
+                // 範囲ごとに全部のまとまりを当たらない（選択 5 万個 × 形状 10 万種類を避ける）。
+                self.dim =
+                    list.selected_ranges_many(std::iter::once(selected).chain(others.iter()));
                 self.primary = primary.map_or_else(Vec::new, |range| list.selected_ranges(range));
             }
             self.key = Some(SelectionKey {

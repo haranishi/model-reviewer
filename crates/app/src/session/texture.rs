@@ -487,7 +487,8 @@ fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<
     let started = Instant::now();
     let doc = session.doc.as_mut().ok_or(CHANGED)?;
     // 箱形で貼るときの1枚の大きさは、根ごとの外形の一番長い辺。
-    let mut sizes = Vec::with_capacity(job.roots.len());
+    // 根の番号から引く（根が10万個でも、描画ごとに並びを先頭から探さない）。
+    let mut sizes = std::collections::HashMap::with_capacity(job.roots.len());
     for key in &job.roots {
         let root = doc.id_of(*key).ok_or(CHANGED)?;
         let bounds = doc.subtree_bounds(root);
@@ -497,7 +498,7 @@ fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<
         } else {
             1.0
         };
-        sizes.push((root, world_size));
+        sizes.insert(root, world_size);
     }
     let image_id = doc
         .try_add_image(image.bytes, image.mime)
@@ -515,10 +516,7 @@ fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<
             if !k.is_finite() || k <= 0.0 {
                 return None;
             }
-            let world_size = sizes
-                .iter()
-                .find(|(id, _)| *id == root)
-                .map_or(1.0, |(_, size)| *size);
+            let world_size = sizes.get(&root).copied().unwrap_or(1.0);
             let old = draw.tex.and_then(|id| doc.tex_use(id));
             let mut tex = vertex_mapping(doc, draw).unwrap_or(TexUse {
                 image: None,

@@ -78,6 +78,40 @@ impl InstanceList {
         out
     }
 
+    /// いくつもの範囲をまとめて引く。指すインスタンスは、範囲を1つずつ `selected_ranges` に渡して
+    /// 集めたものと同じ（並びは位置の順で、隣り合う範囲は1つにまとめる）。手間は選ばれた
+    /// インスタンスの数で決まり、「範囲の数 × まとまりの数」にならない。
+    pub fn selected_ranges_many<'a>(
+        &self,
+        ranges: impl IntoIterator<Item = &'a Range<u32>>,
+    ) -> Vec<(u32, Range<u32>)> {
+        let count = self.node_starts.len().saturating_sub(1) as u32;
+        let mut picked: Vec<u32> = Vec::new();
+        for range in ranges {
+            let start = range.start.min(count) as usize;
+            let end = (range.end.min(count) as usize).max(start);
+            if let (Some(&a), Some(&b)) = (self.node_starts.get(start), self.node_starts.get(end)) {
+                picked.extend_from_slice(&self.slots[a as usize..b as usize]);
+            }
+        }
+        picked.sort_unstable();
+        picked.dedup();
+        let mut out: Vec<(u32, Range<u32>)> = Vec::new();
+        let mut batches = self.batches.iter().peekable();
+        for at in picked {
+            // まとまりはインスタンスの位置の順に並ぶ。
+            while batches.next_if(|batch| batch.instances.end <= at).is_some() {}
+            let Some(batch) = batches.peek() else {
+                break;
+            };
+            match out.last_mut() {
+                Some((_, last)) if last.end == at && batch.instances.start < at => last.end += 1,
+                _ => out.push((batch.prim, at..at + 1)),
+            }
+        }
+        out
+    }
+
     /// `nodes` の部品のインスタンスに印（`FLAG_PICKED`）を付けるか外す。値が変わったインスタンスの
     /// 位置を `changed` に足す（GPUには送らない）。非表示の部品はインスタンスを持たない。
     pub fn set_picked(&mut self, nodes: &Range<u32>, on: bool, changed: &mut Vec<u32>) {

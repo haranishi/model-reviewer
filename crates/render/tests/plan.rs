@@ -493,3 +493,37 @@ fn flags_mark_the_instances_of_the_picked_parts() {
     list.set_picked(&(2..3), false, &mut Vec::new());
     assert_eq!(picked(&list), vec![false, false, true, false]);
 }
+
+#[test]
+fn many_selected_ranges_cover_the_same_instances_as_one_by_one() {
+    // まとめて引いた結果は、範囲を1つずつ引いた結果と同じインスタンスを、同じ形状の番号で指す。
+    let covered = |ranges: &[(u32, std::ops::Range<u32>)]| {
+        let mut out: Vec<(u32, u32)> = ranges
+            .iter()
+            .flat_map(|(prim, range)| range.clone().map(move |at| (*prim, at)))
+            .collect();
+        out.sort_unstable();
+        out
+    };
+    let wheels = instances::build(&wheels(), &|_| true);
+    for list in [mixed_batches(), wheels] {
+        let nodes = list.node_starts.len() as u32 - 1;
+        for picks in [
+            vec![0..1],
+            vec![1..3],
+            vec![0..1, 2..3],
+            vec![3..4, 1..2],
+            vec![0..nodes],
+            vec![1..1, 2..9],
+        ] {
+            let mut each = Vec::new();
+            for range in &picks {
+                each.extend(list.selected_ranges(range));
+            }
+            let many = list.selected_ranges_many(picks.iter());
+            assert_eq!(covered(&many), covered(&each), "{picks:?}");
+            assert!(many.iter().all(|(_, range)| range.start < range.end));
+        }
+    }
+    assert!(mixed_batches().selected_ranges_many([].iter()).is_empty());
+}

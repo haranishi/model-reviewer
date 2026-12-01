@@ -113,6 +113,7 @@ fn for_each_node(session: &Session, mut each: impl FnMut(NodeRow<'_>)) {
                 solid::inspect(&prims, solid::DEFAULT_BUDGET)
             })
         });
+        let (has_shape, shell_triangles) = (shell.is_some(), shell.map_or(0, |s| s.triangles));
         // 体積は部品の中の座標の値に、置き方の倍率（行列式の絶対値）を掛ける。
         // 倍精度で求める（単精度では、小さな倍率の行列式が 0 に丸まる）。
         let scale = glam::DMat3::from_cols_array(
@@ -123,12 +124,16 @@ fn for_each_node(session: &Session, mut each: impl FnMut(NodeRow<'_>)) {
         .determinant()
         .abs();
         let size = node.world_aabb.max - node.world_aabb.min;
+        // つぶれる置き方（大きさ 0 の軸がある・行列式が 0 か有限でない）では、形は厚みを失う。
+        // 部品の中の座標では閉じていても、閉じた形とは答えず、体積も出さない。
+        let shell = shell.filter(|_| scale > 0.0 && scale.is_finite());
+        let triangles = shell_triangles;
         each(NodeRow {
             name: node.name.as_ref(),
             local: node.local.to_cols_array(),
             parent: node.parent.map(|parent| parent.0),
-            triangles: shell.map_or(0, |shell| shell.triangles),
-            extent: (shell.is_some() && !node.world_aabb.is_empty()).then_some(size),
+            triangles,
+            extent: (has_shape && !node.world_aabb.is_empty()).then_some(size),
             volume: shell
                 .and_then(|shell| shell.volume)
                 .map(|volume| volume * scale),

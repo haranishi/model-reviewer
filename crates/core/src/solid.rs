@@ -8,8 +8,13 @@
 //! - 面積 0 の三角形と、渡す側が省いた三角形は数えるだけで、辺には入れない。
 //! - 控えは `budget_bytes` を超えて確保しない。同じ鍵は2件までしか持たず、入りきらない形状は
 //!   鍵で組に分けて、何回かに分けて調べる。結果は分け方によらない。
+//! - 厚みと体積は、辺が全部合った部品だけ、つながった塊ごとに見る（塊の頂点を基準にする）。
+//!   厚みの無い塊が1つでもあれば、部品は「厚みなし」。塊の表は控えとは別枠で、頂点 131,072 点
+//!   までしか持たない。それより頂点の多い部品は、部品全体をまとめて見る。
 //! - 65,536 枚ごとに「続けるか」を聞く。偽が返ればやめる。
 //! - 直さない。調べるだけ。
+
+use std::collections::HashMap;
 
 use glam::DVec3;
 
@@ -165,8 +170,8 @@ fn tally(sorted: &[u128]) -> (u64, u64) {
 struct Sweep {
     triangles: u64,
     degenerate: u64,
-    /// 体積の6倍（最初の頂点を基準にした四面体の符号つき体積の和）と、その大きさの目安
-    /// （基準からの3辺の長さの積の和）。基準を形の上に置くので、原点から遠くても桁が落ちない。
+    /// 体積の6倍（最初の頂点を基準にした四面体の符号つき体積の和）と、その計算の誤差の目安
+    /// （`spread` の和）。基準を形の上に置くので、原点から遠くても桁が落ちない。
     six_volumes: f64,
     six_scale: f64,
     base: Option<DVec3>,
@@ -175,19 +180,170 @@ struct Sweep {
     cancelled: bool,
 }
 
+/// 行列式 `a・(b×c)` の計算の誤差の目安。6つの積の絶対値の和で、計算した値の誤差は、これの
+/// 数倍 × 倍精度の刻み（1e-16）に収まる。3辺の長さの積より締まった目安で、細長い形（1辺が
+/// 長く、ほかが極端に短い四面体）の小さな体積を、誤差と取り違えない。
+fn spread(a: DVec3, b: DVec3, c: DVec3) -> f64 {
+    let (a, b, c) = (a.abs(), b.abs(), c.abs());
+    a.x * (b.y * c.z + b.z * c.y) + a.y * (b.x * c.z + b.z * c.x) + a.z * (b.x * c.y + b.y * c.x)
+}
+
+/// 塊（辺でつながった面の集まり）ごとの判定で、覚える頂点の数の上限。1点につき約 70 バイトを
+/// 使うので、約 9 MiB。これより頂点の多い部品は、部品全体をまとめて判定する。
+const LUMP_VERTICES: usize = 1 << 17;
+
+/// 塊ごとの体積。頂点を座標のビットで見分け、同じ面の頂点をつないでいく。
+#[derive(Default)]
+struct Lumps {
+    ids: HashMap<[u32; 3], u32>,
+    parent: Vec<u32>,
+    /// 頂点の座標。塊の代表の頂点の座標を、その塊の体積の計算の基準にする。
+    place: Vec<[f32; 3]>,
+    six_volumes: Vec<f64>,
+    six_scale: Vec<f64>,
+}
+
+impl Lumps {
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.parent.clear();
+        self.place.clear();
+        self.six_volumes.clear();
+        self.six_scale.clear();
+    }
+
+    /// 頂点の番号。上限を超えたら `None`。
+    fn id(&mut self, point: [f32; 3]) -> Option<u32> {
+        let key = bits(point);
+        if let Some(id) = self.ids.get(&key) {
+            return Some(*id);
+        }
+        if self.parent.len() >= LUMP_VERTICES {
+            return None;
+        }
+        let id = self.parent.len() as u32;
+        self.ids.insert(key, id);
+        self.parent.push(id);
+        self.place.push(point);
+        Some(id)
+    }
+
+    fn find(&mut self, mut at: u32) -> u32 {
+        loop {
+            let up = self.parent[at as usize];
+            if up == at {
+                return at;
+            }
+            // 1つ飛ばしでつなぎ直して、たどる道を短くする。
+            let above = self.parent[up as usize];
+            self.parent[at as usize] = above;
+            at = above;
+        }
+    }
+
+    fn join(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b {
+            self.parent[a.max(b) as usize] = a.min(b);
+        }
+    }
+}
+
 /// 閉じた形の検査の道具。控えを部品の間で使い回す。
 pub struct Inspector {
     keys: Vec<u128>,
     capacity: usize,
+    lumps: Lumps,
 }
 
 impl Inspector {
-    /// `budget_bytes` は、控えに使う量の上限。
+    /// `budget_bytes` は、辺と面の控えに使う量の上限（下限は鍵 64 件ぶんの 1,024 バイト）。
+    /// 塊ごとの判定の表は別枠で、頂点 131,072 点ぶん（約 9 MiB）までしか持たない。
     pub fn new(budget_bytes: usize) -> Self {
         Self {
             keys: Vec::new(),
             capacity: (budget_bytes / KEY_BYTES).max(MIN_KEYS),
+            lumps: Lumps::default(),
         }
+    }
+
+    /// 辺が全部合った部品を、塊ごとに調べ直す。返すのは「厚みの無い塊があるか」と、体積の6倍
+    /// （塊ごとに、その塊の頂点を基準にして足した値の和）。頂点が上限を超えたら内側が `None`
+    /// （部品全体の値を使う）。`keep_going` が偽を返したら外側が `None`。
+    fn by_lump(
+        &mut self,
+        visit: &dyn Fn(&mut Sink<'_>),
+        expected: u64,
+        keep_going: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Option<Option<(bool, f64)>> {
+        let lumps = &mut self.lumps;
+        lumps.clear();
+        let (mut cancelled, mut too_many, mut seen) = (false, false, 0u64);
+        // 1回目: 同じ面の頂点をつなぐ。
+        visit(&mut |face| {
+            seen += 1;
+            if seen.is_multiple_of(ASK_EVERY) && !keep_going(expected, expected) {
+                cancelled = true;
+                return false;
+            }
+            let Some(points) = face.filter(|points| solid_corners(*points).is_some()) else {
+                return true;
+            };
+            let [Some(a), Some(b), Some(c)] = points.map(|point| lumps.id(point)) else {
+                too_many = true;
+                return false;
+            };
+            lumps.join(a, b);
+            lumps.join(a, c);
+            true
+        });
+        if cancelled {
+            return None;
+        }
+        if too_many {
+            lumps.clear();
+            return Some(None);
+        }
+        // 2回目: 面を、塊の代表の頂点を基準にして足す。
+        lumps.six_volumes.resize(lumps.parent.len(), 0.0);
+        lumps.six_scale.resize(lumps.parent.len(), 0.0);
+        visit(&mut |face| {
+            seen += 1;
+            if seen.is_multiple_of(ASK_EVERY) && !keep_going(expected, expected) {
+                cancelled = true;
+                return false;
+            }
+            let Some((points, corners)) =
+                face.and_then(|points| Some((points, solid_corners(points)?)))
+            else {
+                return true;
+            };
+            let Some(id) = lumps.ids.get(&bits(points[0])).copied() else {
+                return true;
+            };
+            let root = lumps.find(id) as usize;
+            let base = lumps.place[root];
+            let base = DVec3::new(
+                f64::from(base[0]),
+                f64::from(base[1]),
+                f64::from(base[2]),
+            );
+            let [a, b, c] = corners.map(|corner| corner - base);
+            lumps.six_volumes[root] += a.dot(b.cross(c));
+            lumps.six_scale[root] += spread(a, b, c);
+            true
+        });
+        if cancelled {
+            return None;
+        }
+        let (mut flat, mut six_volumes) = (false, 0.0f64);
+        for (index, parent) in lumps.parent.iter().enumerate() {
+            if *parent as usize == index {
+                flat |= lumps.six_volumes[index].abs() <= FLAT * lumps.six_scale[index];
+                six_volumes += lumps.six_volumes[index];
+            }
+        }
+        Some(Some((flat, six_volumes)))
     }
 
     /// 控えのために確保している量（バイト）。
@@ -226,7 +382,7 @@ impl Inspector {
             let base = *out.base.get_or_insert(a);
             let (a, b, c) = (a - base, b - base, c - base);
             out.six_volumes += a.dot(b.cross(c));
-            out.six_scale += a.length() * b.length() * c.length();
+            out.six_scale += spread(a, b, c);
             if out.overflow {
                 // 入りきらないと分かった後は、数と体積だけを最後まで数える。
                 return true;
@@ -317,18 +473,29 @@ impl Inspector {
         }
         let first = counted.unwrap_or_default();
         let matched = open_edges == 0 && repeated_faces == 0 && first.triangles > first.degenerate;
+        // 厚みと体積は、つながった塊ごとに、その塊の頂点を基準にして見る。部品全体をまとめて
+        // 見ると、離れた塊の間隔が誤差の目安を押し上げ（離れた2つの立体が「厚みなし」になる）、
+        // 厚みの無い板が、同じ部品の立体の体積に隠れる。辺が合わない部品では、どちらも使わない。
+        let (mut flat, mut six_volumes) = (
+            matched && first.six_volumes.abs() <= FLAT * first.six_scale,
+            first.six_volumes,
+        );
+        if matched {
+            let expected = first.triangles.saturating_mul(passes + 1);
+            if let Some(by_lump) = self.by_lump(visit, expected, keep_going)? {
+                (flat, six_volumes) = by_lump;
+            }
+        }
         let report = ShellReport {
             triangles: first.triangles,
             degenerate: first.degenerate,
             open_edges,
             repeated_faces,
-            flat: matched && first.six_volumes.abs() <= FLAT * first.six_scale,
+            flat,
             volume: None,
         };
         Some(ShellReport {
-            volume: report
-                .is_closed()
-                .then_some((first.six_volumes / 6.0).abs()),
+            volume: report.is_closed().then_some((six_volumes / 6.0).abs()),
             ..report
         })
     }

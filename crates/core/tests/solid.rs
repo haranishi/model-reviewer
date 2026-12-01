@@ -143,6 +143,68 @@ fn moved(source: &Primitive, offset: [f32; 3]) -> Primitive {
     out
 }
 
+/// 直交する3辺が `x`・`y`・`z` の四面体（外向き）。頂点は `corner` から。
+fn tetra(corner: [f32; 3], [x, y, z]: [f32; 3]) -> Primitive {
+    let [cx, cy, cz] = corner;
+    prim(
+        &[
+            corner,
+            [cx + x, cy, cz],
+            [cx, cy + y, cz],
+            [cx, cy, cz + z],
+        ],
+        &[0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+    )
+}
+
+/// 厚みと体積は、つながった塊ごとに、その塊の中の座標で見る。
+#[test]
+fn thickness_and_volume_are_judged_for_each_connected_lump() {
+    // 同じ四面体を、原点と 1,000 km 先に置く。間隔が誤差の目安を押し上げない
+    // （直す前は、最初の頂点からの距離で目安を作り、「厚みなし」と答えた）。
+    let (near, far) = (tetra([0.0; 3], [1.0; 3]), tetra([1.0e6, 0.0, 0.0], [1.0; 3]));
+    let report = check(&[&near, &far]);
+    assert!(report.is_closed() && !report.flat, "{report:?}");
+    assert!(close(report.volume.unwrap(), 2.0 / 6.0, 1.0e-9), "{report:?}");
+
+    // 表と裏で対角線を変えた厚みの無い板は、同じ部品の四面体の体積に隠れない。
+    let square = [
+        [3.0, 5.0, 0.0],
+        [4.0, 5.0, 0.0],
+        [4.0, 5.0, 1.0],
+        [3.0, 5.0, 1.0],
+    ];
+    let sheet = prim(&square, &[0, 1, 2, 0, 2, 3, 1, 0, 3, 1, 3, 2]);
+    for order in [[&sheet, &near], [&near, &sheet]] {
+        let report = check(&order);
+        assert_eq!((report.open_edges, report.repeated_faces), (0, 0));
+        assert!(report.flat && !report.is_closed(), "{report:?}");
+        assert_eq!(report.volume, None);
+    }
+
+    // 細い四面体（1 m × 10 nm × 10 nm）。原点を先頭にしても、厚みがある
+    // （直す前は、3辺の長さの積を目安にして「厚みなし」と答えた）。
+    let thin = prim(
+        &[
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0e-8, 0.0],
+            [1.0, 0.0, 1.0e-8],
+        ],
+        &[0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+    );
+    let report = check(&[&thin]);
+    assert!(report.is_closed() && !report.flat, "{report:?}");
+    assert!(close(report.volume.unwrap(), 1.0e-16 / 6.0, 1.0e-6), "{report:?}");
+
+    // 控えを絞って何回かに分けて調べても、塊ごとの答えは同じ。
+    let pair = [&near, &far];
+    let small = Inspector::new(0)
+        .inspect(8, &|sink| visit(&pair, sink), &mut |_, _| true)
+        .unwrap();
+    assert_eq!(small, check(&pair));
+}
+
 #[test]
 fn faces_laid_on_each_other_and_crowded_edges_are_not_closed() {
     // 同じ三角形の表と裏を重ねた板。辺の向きは打ち消し合うが、閉じた形ではない。

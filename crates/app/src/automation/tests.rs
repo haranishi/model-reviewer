@@ -1371,6 +1371,19 @@ fn dump_state_has_part_geometry() {
         .unwrap();
     assert!((doubled - 8.0 * volume).abs() <= 1.0e-4 * doubled);
 
+    // 1軸の大きさを 0 にしてつぶすと、閉じた形ではない。体積も出さない（直す前は、部品の中の
+    // 座標で閉じているので `closed: true`・`volume: 0` と書いた）。数と外形は残る。
+    // 画面の操作は大きさ 0 を確定しないので、開いたファイルにあった置き方として文書へ直接入れる。
+    let doc = session.doc.as_mut().unwrap();
+    let key = doc.nodes()[0].key;
+    doc.set_local(key, glam::Affine3A::from_scale(glam::Vec3::new(2.0, 2.0, 0.0)))
+        .unwrap();
+    let squashed = &state_value(&session)["nodes"][0];
+    assert_eq!(squashed["closed"], false, "{}", session.status_text);
+    assert!(squashed["volume"].is_null());
+    assert_eq!(squashed["triangles"], 12);
+    assert!(squashed["extent"].is_array());
+
     // 形状を持たない部品（見本の親）は、数が 0 で、外形と体積は無い。
     let sample = state_value(&sample_session());
     let root = &sample["nodes"][0];

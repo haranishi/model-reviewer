@@ -17,6 +17,13 @@ pub(in crate::automation) fn state_value(session: &Session) -> Value {
     state_root(session, true)
 }
 
+/// `pointer` の1か所を照合するための状態。部品の一覧（`/nodes`）を見ない照合では、一覧を
+/// 作らず、閉じた形の検査もしない（2,000 万面の STL で、1項目の照合に 11 秒かかっていた）。
+pub(in crate::automation) fn state_value_for(session: &Session, pointer: &str) -> Value {
+    let wants_nodes = pointer == "/nodes" || pointer.starts_with("/nodes/") || pointer.is_empty();
+    state_root(session, wants_nodes)
+}
+
 /// 部品1つの、状態に書く値。`Value` の木（照合に使う）と、ファイルへ流す書き出しの両方が使う。
 struct NodeRow<'a> {
     name: &'a str,

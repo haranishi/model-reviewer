@@ -827,7 +827,7 @@ impl Automation {
                 equals,
                 tolerance,
             } => {
-                let state = state_value(session);
+                let state = state::state_value_for(session, &pointer);
                 let actual = state
                     .pointer(&pointer)
                     .ok_or_else(|| format!("状態に {pointer} がありません"))?;

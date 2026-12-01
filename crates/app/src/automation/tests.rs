@@ -1,7 +1,7 @@
 //! 自動操作の試験。公開の入口と非公開の読み取り・比較を、親モジュール経由で呼ぶ。
 
 use super::script::{is_plain_relative, load_script};
-use super::state::{numbers_match, values_match};
+use super::state::{numbers_match, state_value_for, values_match};
 use super::{Automation, Op, WidgetEntry, WidgetFrame, view_to_screen};
 use crate as app;
 use crate::command::parse_args;
@@ -1300,6 +1300,27 @@ fn dump_state_has_part_geometry() {
         .map(|node| node["triangles"].as_u64().unwrap())
         .sum();
     assert_eq!(json!(total), sample["triangles"]);
+}
+
+/// 部品の一覧を見ない照合は、形状を調べない（前は、1項目の照合ごとに全部の形状を調べ直した）。
+#[test]
+fn asserting_one_value_outside_the_parts_does_not_inspect_shapes() {
+    let session = sample_session();
+    let whole = state_value(&session);
+    let inspected = session.metrics.state_inspections.get();
+    assert!(inspected > 0);
+    for pointer in ["/source_kind", "/triangles", "/unit"] {
+        let state = state_value_for(&session, pointer);
+        assert_eq!(state.pointer(pointer), whole.pointer(pointer), "{pointer}");
+    }
+    assert_eq!(session.metrics.state_inspections.get(), inspected);
+    // 部品の値を見る照合は、今までどおり調べる。
+    let state = state_value_for(&session, "/nodes/0/closed");
+    assert_eq!(
+        state.pointer("/nodes/0/closed"),
+        whole.pointer("/nodes/0/closed")
+    );
+    assert!(session.metrics.state_inspections.get() > inspected);
 }
 
 #[test]

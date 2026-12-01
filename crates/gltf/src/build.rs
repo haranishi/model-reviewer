@@ -124,6 +124,7 @@ fn assemble_with_sources(
     for name in &opened.unknown_optional {
         warnings.push(LoadWarning::UnsupportedOptionalExtension { name: name.clone() });
     }
+    let (fixed_parents, moving_nodes) = fixed_parents(root)?;
     let model = Model {
         textures: assembly.textures,
         stats: ModelStats {
@@ -139,7 +140,8 @@ fn assemble_with_sources(
         bounds,
         warnings,
         source: SourceFacts {
-            fixed_parents: fixed_parents(root)?,
+            fixed_parents,
+            moving_nodes,
             other_scene_nodes: inspect::other_scene_nodes(root),
             other_scene_roots: inspect::other_scene_roots(root),
             payload_nodes: opened.payload_nodes.clone(),
@@ -888,37 +890,51 @@ fn mode_tag(mode: Mode) -> u8 {
 
 /// 親を替えられないノード（ファイルの中の番号。昇順）。スキンを持つノード、骨（`joints` と
 /// `skeleton`）、アニメーションの対象。親を替えると、骨の姿勢や動きの基準がずれる。
-fn fixed_parents(root: &Root) -> Result<Vec<u32>, LoadError> {
+///
+/// 2つ目は、そのうち自分の変形が変わりうるノード（骨と、位置・回転・大きさのアニメーションの
+/// 対象）。モーフの重みだけの対象とスキンを持つだけのノードは、子孫へ動きを渡さない。
+fn fixed_parents(root: &Root) -> Result<(Vec<u32>, Vec<u32>), LoadError> {
+    use gltf::json::animation::Property;
     let mut fixed = vec![false; root.nodes.len()];
-    let mut mark = |index: usize| {
+    let mut moving = vec![false; root.nodes.len()];
+    let mut mark = |index: usize, moves: bool| {
         if let Some(flag) = fixed.get_mut(index) {
             *flag = true;
+            moving[index] |= moves;
         }
     };
     for (index, node) in root.nodes.iter().enumerate() {
         if node.skin.is_some() {
-            mark(index);
+            mark(index, false);
         }
     }
     for skin in &root.skins {
         for joint in &skin.joints {
-            mark(joint.value());
+            mark(joint.value(), true);
         }
         if let Some(skeleton) = skin.skeleton {
-            mark(skeleton.value());
+            mark(skeleton.value(), true);
         }
     }
     for animation in &root.animations {
         for channel in &animation.channels {
-            mark(channel.target.node.value());
+            // 読めない種類は、動くものとして扱う。
+            let weights_only = matches!(
+                channel.target.path,
+                Checked::Valid(Property::MorphTargetWeights)
+            );
+            mark(channel.target.node.value(), !weights_only);
         }
     }
-    fixed
-        .iter()
-        .enumerate()
-        .filter(|&(_, &flag)| flag)
-        .map(|(index, _)| u32_index(index))
-        .collect()
+    let listed = |flags: &[bool]| -> Result<Vec<u32>, LoadError> {
+        flags
+            .iter()
+            .enumerate()
+            .filter(|&(_, &flag)| flag)
+            .map(|(index, _)| u32_index(index))
+            .collect()
+    };
+    Ok((listed(&fixed)?, listed(&moving)?))
 }
 
 fn u32_index(index: usize) -> Result<u32, LoadError> {

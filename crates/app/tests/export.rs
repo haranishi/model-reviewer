@@ -1587,3 +1587,52 @@ fn grouped_and_reparented_parts_export_reopen_and_export_again() {
     assert_same_tree(&restored, &session);
     assert_eq!(names(&restored), base_names);
 }
+
+/// ほかのシーンも使う枝の写しは、新しいノードとして書き出すので、その中は変えられる。写しの
+/// 中の部品を消して書き出しても、ほかのシーンから届くノードは変わらない。
+#[test]
+fn a_copy_of_a_branch_another_scene_uses_can_be_changed_and_written() {
+    let dir = scratch("copy-of-shared");
+    let base = model_reviewer_testdata::rich_shared_scene_glb();
+    let (mut session, _) = open_glb(&dir, "shared.glb", &base);
+    let named = |session: &Session, name: &str| -> Vec<NodeId> {
+        let doc = session.doc.as_ref().unwrap();
+        (0..doc.node_count() as u32)
+            .map(NodeId)
+            .filter(|&id| &*doc.node(id).unwrap().name == name)
+            .collect()
+    };
+    let root = named(&session, "root")[0];
+    session.apply(Command::Select(Some(root)));
+    session.apply(Command::DuplicateSelected);
+    assert_eq!(session.history.len(), 1, "{}", session.status_text);
+    // 元の枝の中は、今までどおり消せない。
+    let skewed = named(&session, "skewed");
+    assert_eq!(skewed.len(), 2);
+    session.apply(Command::Select(Some(skewed[0])));
+    session.apply(Command::DeleteSelected);
+    assert_eq!(session.history.len(), 1);
+    assert!(
+        session.status_text.contains("ほかのシーンでも使われています"),
+        "{}",
+        session.status_text
+    );
+    // 写しの中は消せる。
+    session.apply(Command::Select(Some(skewed[1])));
+    session.apply(Command::DeleteSelected);
+    assert_eq!(session.history.len(), 2, "{}", session.status_text);
+    let out = dir.join("out.glb");
+    session.apply(Command::ExportGlb(out.clone()));
+    pump_export(&mut session);
+    assert_eq!(session.export_error(), None);
+    let before = model_reviewer_gltf::load_glb(&base).unwrap();
+    let after = model_reviewer_gltf::load_glb(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(
+        after.source.other_scene_nodes,
+        before.source.other_scene_nodes
+    );
+    let count = |name: &str| after.nodes.iter().filter(|node| &*node.name == name).count();
+    // 写しの根は名前が変わる。中の部品は同じ名前で、消した「skewed」だけが1つになる。
+    assert_eq!((count("skewed"), count("hand")), (1, 2));
+    assert_eq!(after.nodes.len(), before.nodes.len() * 2 - 1);
+}

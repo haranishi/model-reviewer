@@ -111,13 +111,16 @@ pub fn shared_parent_touched(doc: &Document, edits: &[Edit]) -> Option<Arc<str>>
     if shared.is_empty() {
         return None;
     }
+    // ファイルにある部品そのものだけを見る。写しは新しいノードとして書き出すので、ほかのシーン
+    // からは届かない（元の部品の番号を引き継いで調べると、写しの中の削除まで断ってしまう）。
     let hit = |key: Option<NodeKey>| -> Option<Arc<str>> {
-        let node = doc.node(doc.id_of(key?)?)?;
-        let opened = doc.base().nodes.get(node.opened_node?.0 as usize)?;
+        let id = doc.id_of(key?)?;
+        let file = doc.file_index(id)?;
+        let name = &doc.node(id)?.name;
         shared
-            .binary_search(&opened.gltf_index)
+            .binary_search(&file)
             .is_ok()
-            .then(|| Arc::clone(&node.name))
+            .then(|| Arc::clone(name))
     };
     // 削除の依頼は、戻す場所がまだ埋まっていない。取り除く根の、いまの親を見る。
     let parent_of = |piece: &Subtree| -> Option<NodeKey> {
@@ -159,14 +162,15 @@ pub fn other_scene_root_moved(doc: &Document, edits: &[Edit]) -> Option<Arc<str>
     })
 }
 
-/// `from`（その部品自身を含む）から上へたどって、最初に当たる「親を替えられないノード」。
-/// その下の部品は、この祖先の動き（骨の姿勢・アニメーション）を継ぐ。付け替えの前後でこれが
-/// 同じなら、継ぐ動きは変わらない（間の部品は動かず、移した後の `local` が差を打ち消す）。
+/// `from`（その部品自身を含む）から上へたどって、最初に当たる「自分の変形が変わりうるノード」
+/// （骨と、位置・回転・大きさのアニメーションの対象）。その下の部品は、この祖先の動きを継ぐ。
+/// 付け替えの前後でこれが同じなら、継ぐ動きは変わらない（間の部品は動かず、移した後の `local`
+/// が差を打ち消す）。モーフの重みだけが動くノードは、子孫の位置を変えないので数えない。
 fn motion_source(doc: &Document, from: Option<NodeId>) -> Option<NodeId> {
     let mut at = from;
     while let Some(id) = at {
         let node = doc.node(id)?;
-        if is_fixed(doc, node) {
+        if listed(doc, node, &doc.base().source.moving_nodes) {
             return Some(id);
         }
         at = node.parent;
@@ -192,7 +196,7 @@ pub fn into_parent(
     };
     let target_world = target.map_or(Affine3A::IDENTITY, |node| node.world);
     // 動く祖先を持てるのは、開いたファイルに骨かアニメーションがあるときだけ。
-    let motion = !doc.base().source.fixed_parents.is_empty();
+    let motion = !doc.base().source.moving_nodes.is_empty();
     let target_motion = if motion {
         motion_source(doc, parent)
     } else {
@@ -490,8 +494,55 @@ mod tests {
     fn sample(fixed: &[u32]) -> Document {
         sample_with(SourceFacts {
             fixed_parents: fixed.to_vec(),
+            moving_nodes: fixed.to_vec(),
             ..SourceFacts::default()
         })
+    }
+
+    /// モーフの重みだけが動く部品（親は替えられないが、自分の変形は変わらない）の中と外を
+    /// またぐ付け替えは、動きを変えないので通す。
+    #[test]
+    fn a_part_whose_only_motion_is_morph_weights_passes_no_motion_on() {
+        let doc = sample_with(SourceFacts {
+            fixed_parents: vec![1],
+            ..SourceFacts::default()
+        });
+        assert!(matches!(
+            into_parent(&doc, &[NodeId(1)], None),
+            Err(Refusal::FixedParent { .. })
+        ));
+        assert!(into_parent(&doc, &[NodeId(2)], None).is_ok());
+        assert!(into_parent(&doc, &[NodeId(8)], Some(NodeId(1))).is_ok());
+    }
+
+    /// ほかのシーンも使う部品の写しは、新しいノードとして書き出す。写しの中の削除や付け替えは
+    /// ほかのシーンに届かないので断らない。元の部品の中は、今までどおり断る。
+    #[test]
+    fn copies_of_a_shared_part_are_not_shared() {
+        let mut doc = sample_with(SourceFacts {
+            other_scene_nodes: vec![0, 1, 2, 3, 4],
+            ..SourceFacts::default()
+        });
+        let removal = |doc: &Document, id: NodeId| {
+            let key = doc.key(id).unwrap();
+            let mut probe = doc.clone();
+            let removed = probe.remove_subtree(key).unwrap();
+            let edit = Edit::Remove {
+                at: removed.place,
+                piece: removed.piece,
+            };
+            shared_parent_touched(doc, &[edit])
+        };
+        assert_eq!(removal(&doc, NodeId(2)).as_deref(), Some("脚"));
+        let key = doc.key(NodeId(0)).unwrap();
+        let (place, piece) = doc.duplicate_subtree(key).unwrap();
+        let copy_key = piece.root_key().unwrap();
+        doc.insert_subtree(place, piece).unwrap();
+        let copy = doc.id_of(copy_key).unwrap();
+        // 写しの「脚」の下の「先」。
+        let tip = NodeId(copy.0 + 2);
+        assert_eq!(&*doc.node(tip).unwrap().name, "先");
+        assert_eq!(removal(&doc, tip), None);
     }
 
     fn sample_with(source: SourceFacts) -> Document {

@@ -221,6 +221,20 @@ fn appearance_extras_warn_and_still_load() {
 fn fixed_parents_lists_skins_joints_and_animation_targets() {
     let model = load_glb(&model_reviewer_testdata::rich_glb()).expect("rich");
     assert_eq!(model.source.fixed_parents, vec![2, 4, 5]);
+    // 子孫へ動きを渡すのは、骨（5）と、位置・回転・大きさのアニメーションの対象（2）だけ。
+    assert_eq!(model.source.moving_nodes, vec![2, 5]);
+    // 同じファイルで、アニメーションがモーフの重みだけを動かすなら、対象（2）は親を替えられ
+    // ないままで、動きの元には数えない。長さを変えないように空白で埋める。
+    let mut weights = model_reviewer_testdata::rich_glb();
+    let (from, to) = (&b"\"path\":\"translation\""[..], b"\"path\":\"weights\"    ");
+    let at = weights
+        .windows(from.len())
+        .position(|window| window == from)
+        .expect("channel");
+    weights[at..at + from.len()].copy_from_slice(to);
+    let weights = load_glb(&weights).expect("weights");
+    assert_eq!(weights.source.fixed_parents, vec![2, 4, 5]);
+    assert_eq!(weights.source.moving_nodes, vec![5]);
     // 骨（カメラだけのノード）は部品の表に無いこともある。番号はファイルのものなので残る。
     assert!(model.nodes.iter().any(|node| node.gltf_index == 2));
     assert!(model.nodes.iter().any(|node| node.gltf_index == 4));

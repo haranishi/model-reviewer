@@ -798,3 +798,96 @@ fn dropping_on_the_heading_moves_to_the_top_level_and_a_selection_moves_together
     assert_eq!(picked(&harness), vec![4, 5]);
     assert_eq!(harness.state().history.len(), 2);
 }
+
+/// 一覧に加えて、キーの振り分けも通す（Esc が、一覧と選択の解除の両方へ届かないことを確かめる）。
+fn harness_with_keys(session: Session) -> egui_kittest::Harness<'static, Session> {
+    egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .with_size(egui::vec2(320.0, 360.0))
+        .with_context_setup(|ctx| {
+            model_reviewer::fonts::install(ctx);
+            model_reviewer::theme::install(ctx);
+        })
+        .build_ui_state(
+            |ui, session| {
+                let mut commands = Vec::new();
+                model_reviewer::ui::tree::show(ui, session, &mut commands);
+                commands.extend(model_reviewer::shortcut_commands(ui.ctx(), session));
+                for command in commands {
+                    session.apply(command);
+                }
+            },
+            session,
+        )
+}
+
+#[test]
+fn escape_cancels_a_row_drag_and_keeps_the_selection() {
+    let mut harness = harness_with_keys(desk());
+    let before = outline(&harness);
+    click_row(&mut harness, "脚B", egui::Modifiers::NONE);
+    click_row(&mut harness, "棚", egui::Modifiers::COMMAND);
+    assert_eq!(picked(&harness), vec![3, 5]);
+    let to = center_of(&harness, "脚A");
+    carry_row(&mut harness, "脚B", to);
+    assert_eq!(cursor(&harness), egui::CursorIcon::Grabbing);
+    // Esc は運ぶのをやめるだけ。選択は外さない。
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert_eq!(picked(&harness), vec![3, 5]);
+    assert_ne!(cursor(&harness), egui::CursorIcon::Grabbing);
+    drop_at(&mut harness, to);
+    assert_eq!(outline(&harness), before);
+    assert!(harness.state().history.is_empty());
+    assert_eq!(picked(&harness), vec![3, 5]);
+    // 運んでいる間に選択が変わったら（キーで全部を選んだ、など）、運ぶのをやめる。
+    carry_row(&mut harness, "脚B", to);
+    harness.state_mut().apply(Command::SelectAll);
+    harness.step();
+    drop_at(&mut harness, to);
+    assert_eq!(outline(&harness), before);
+    assert!(harness.state().history.is_empty());
+    // 運んでいない間の Esc は、今までどおり選択を外す。
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(picked(&harness).is_empty());
+}
+
+#[test]
+fn the_gap_between_rows_belongs_to_a_row_and_dropping_inside_itself_gives_the_reason() {
+    let mut harness = harness(desk());
+    // 行と行のすき間で離しても、一番上の階層へは出ない（すき間は、近い方の行に入る）。
+    let row = harness.get_by_label("脚C").rect();
+    let gap = egui::pos2(row.center().x, row.max.y + 0.75);
+    assert!(
+        gap.y < harness.get_by_label("棚").rect().min.y,
+        "すき間が無い"
+    );
+    carry_row(&mut harness, "脚B", gap);
+    assert_eq!(cursor(&harness), egui::CursorIcon::Grabbing);
+    drop_at(&mut harness, gap);
+    assert_eq!(
+        outline(&harness),
+        ["台", "脚A<台", "先A<脚A", "脚C<台", "脚B<脚C", "棚<台"]
+    );
+    harness.state_mut().apply(Command::Undo);
+    harness.step();
+    // 自分の子へ落としたときは、理由を出す（要件4.3）。
+    let to = center_of(&harness, "先A");
+    carry_row(&mut harness, "脚A", to);
+    drop_at(&mut harness, to);
+    assert_eq!(
+        harness.state().status_text,
+        "「脚A」を、自分の中へは移せません"
+    );
+    assert!(harness.state().history.is_empty());
+    // 掴んだ行そのものへ戻して離すのは、やめる操作。何も出さない。
+    harness.state_mut().status_text.clear();
+    let own = center_of(&harness, "脚C") + egui::vec2(30.0, 2.0);
+    carry_row(&mut harness, "脚C", own);
+    drop_at(&mut harness, own);
+    assert_eq!(harness.state().status_text, "");
+}

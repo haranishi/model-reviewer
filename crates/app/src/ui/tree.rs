@@ -32,11 +32,38 @@ struct TreeMem {
     /// 名前を打ち直している行。
     renaming: Option<Renaming>,
     /// ドラッグで運んでいる行。
-    dragging: Option<NodeKey>,
+    dragging: Option<Carried>,
 }
 
-/// 行のドラッグの、このフレームの様子。運ぶのは、掴んだ行が選択に入っていれば選択の全部、
-/// 入っていなければその行だけ。落とせるのは、運ぶ部分木の外の行と、見出し（一番上の階層）。
+/// 運んでいるもの。掴んだときに決め、離すまで変えない。
+#[derive(Clone, Debug, PartialEq)]
+struct Carried {
+    /// 掴んだ行。
+    grabbed: NodeKey,
+    /// 運ぶ根。掴んだ行が選択に入っていれば選択の根の全部、入っていなければその行だけ。
+    roots: Vec<NodeKey>,
+}
+
+impl Carried {
+    /// `node` の行を掴んだときに運ぶもの。
+    fn grab(session: &Session, node: NodeId) -> Option<Self> {
+        let doc = session.doc.as_ref()?;
+        let grabbed = doc.key(node)?;
+        let roots = if session.is_picked(node) {
+            session
+                .selection_roots()
+                .iter()
+                .filter_map(|root| doc.key(*root))
+                .collect()
+        } else {
+            vec![grabbed]
+        };
+        Some(Self { grabbed, roots })
+    }
+}
+
+/// 行のドラッグの、このフレームの様子。落とせるのは、運ぶ部分木の外の行と、見出し
+/// （一番上の階層）。
 struct RowDrag {
     node: NodeId,
     /// 運ぶ部分木の範囲。この中の行へは落とせない（自分と子孫）。
@@ -46,30 +73,33 @@ struct RowDrag {
     over_row: bool,
     /// 落とす先。`Some(None)` は一番上の階層。
     target: Option<Option<NodeId>>,
+    /// ポインタの下の、落とせない行（運ぶ部分木の中。掴んだ行そのものは除く）。ここで離したら
+    /// 理由を出す。
+    inside: Option<NodeId>,
 }
 
 impl RowDrag {
-    fn of(session: &Session, key: NodeKey, pointer: Option<egui::Pos2>) -> Option<Self> {
+    /// 運ぶものが、掴んだときのままなら続ける。部品が消えた・選択が変わった・編集できなく
+    /// なったときは `None`（運ぶのをやめる。掴んだときと違う部品を動かさない）。
+    fn of(session: &Session, carried: &Carried, pointer: Option<egui::Pos2>) -> Option<Self> {
         let doc = session.doc.as_ref()?;
-        let node = doc.id_of(key)?;
-        if session.edits_locked() {
+        let node = doc.id_of(carried.grabbed)?;
+        if session.edits_locked() || Carried::grab(session, node).as_ref() != Some(carried) {
             return None;
         }
-        let ranges = if session.is_picked(node) {
-            session
-                .selection_roots()
-                .iter()
-                .map(|root| doc.subtree(*root))
-                .collect()
-        } else {
-            vec![doc.subtree(node)]
-        };
+        let ranges = carried
+            .roots
+            .iter()
+            .filter_map(|key| doc.id_of(*key))
+            .map(|root| doc.subtree(root))
+            .collect();
         Some(Self {
             node,
             ranges,
             pointer,
             over_row: false,
             target: None,
+            inside: None,
         })
     }
 
@@ -141,8 +171,14 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> usi
     });
     let mut drag = mem
         .dragging
+        .as_ref()
         .filter(|_| down || released)
-        .and_then(|key| RowDrag::of(session, key, pointer));
+        .and_then(|carried| RowDrag::of(session, carried, pointer));
+    // Esc は運ぶのをやめる。この Esc に、選択の解除など、ほかの働きをさせない。
+    if drag.is_some() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        crate::app::mark_text_escape(ui.ctx());
+        drag = None;
+    }
     if drag.is_none() {
         mem.dragging = None;
     }
@@ -210,7 +246,8 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> usi
     if let Some(mut drag) = drag {
         finish_drag(ui, &mut drag, top_rect, output.inner_rect);
         if released {
-            if let Some(into) = drag.target {
+            // 自分の中の行で離したときも送る。断る理由は、付け替えの確かめが出す（要件4.3）。
+            if let Some(into) = drag.target.or(drag.inside.map(Some)) {
                 out.push(Command::MoveInto {
                     node: drag.node,
                     into,
@@ -410,18 +447,22 @@ fn paint_row(
         },
     );
     if !locked && row.drag_started_by(egui::PointerButton::Primary) {
-        mem.dragging = Some(key);
+        mem.dragging = Carried::grab(session, id);
     }
     // 運んでいる間、ポインタの下の行が落とし先になる。自分と子孫には枠を出さない。
+    // 行と行のすき間は、近い方の行に入れる（すき間で離して、一番上の階層へ出さない）。
+    let reach = rect.expand2(egui::vec2(0.0, ui.spacing().item_spacing.y * 0.5));
     if let Some(drag) = drag.as_mut()
-        && drag
-            .pointer
-            .is_some_and(|pos| rect.contains(pos) && ui.clip_rect().contains(pos))
+        && drag.pointer.is_some_and(|pos| {
+            reach.contains(pos) && ui.clip_rect().contains(pos) && !drag.over_row
+        })
     {
         drag.over_row = true;
         if !drag.carries(id) {
             drag.target = Some(Some(id));
             paint_drop_frame(&painter, rect);
+        } else if id != drag.node {
+            drag.inside = Some(id);
         }
     }
 

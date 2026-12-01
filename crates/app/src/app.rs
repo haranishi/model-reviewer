@@ -181,6 +181,8 @@ pub const NEW_FILE_NAME: &str = "無題.glb";
 const TEXT_ESCAPE_FRAME_ID: &str = "app.text_escape_frame";
 const TEXT_INPUT_FRAME_ID: &str = "app.text_input_frame";
 
+/// このフレームの Esc は、画面の部品が使った（入力欄をやめた、行のドラッグをやめた）。
+/// 選択の解除など、ほかの Esc の働きをさせない。
 pub(crate) fn mark_text_escape(ctx: &egui::Context) {
     mark_frame(ctx, TEXT_ESCAPE_FRAME_ID);
 }

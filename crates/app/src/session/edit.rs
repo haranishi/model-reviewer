@@ -732,7 +732,14 @@ fn after_applied(session: &mut Session, applied: &Applied, origin: Origin, befor
         let created = applied
             .select
             .is_some_and(|key| !applied.selection.contains(&key));
-        if !applied.selection.is_empty() && (origin == Origin::Undo || !created) {
+        if origin == Origin::Redo && !applied.selection_after.is_empty() {
+            // 操作が選び直した部品が複数（写しの全部、ばらして出した部品の全部）。
+            let keys = applied.selection_after.clone();
+            super::parts::select_keys(session, &keys, applied.select);
+            if session.selection != selection_before {
+                session.selected_annotation = None;
+            }
+        } else if !applied.selection.is_empty() && (origin == Origin::Undo || !created) {
             let keys = applied.selection.clone();
             super::parts::select_keys(session, &keys, None);
             if session.selection != selection_before {

@@ -436,6 +436,10 @@ fn action_command(
             }
             None
         }
+        Action::EditGroup => (can_edit && session.selection.is_some()).then_some(Command::Group),
+        Action::EditUngroup => {
+            (can_edit && session.selection.is_some()).then_some(Command::Ungroup)
+        }
         Action::TexturePaste => Some(Command::PasteTextureDialog),
         Action::TextureRemove => Some(Command::RemoveTexture),
         Action::ToolSelect => tool(Tool::Select),

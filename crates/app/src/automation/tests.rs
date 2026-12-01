@@ -475,6 +475,47 @@ fn click_widget_takes_modifiers() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// `drag_widget` は、動かす量（`delta`）の代わりに、行き先の部品の名前（`to`）を受け取る
+/// （一覧の行から行へ）。どちらか1つを書く。
+#[test]
+fn drag_widget_takes_a_target() {
+    let dir = scratch("drag-target");
+    let script = dir.join("steps.json");
+    let steps = json!({"steps": [
+        {"op": "drag_widget", "name": "parts.row.3", "to": "parts.row.9", "frames": 8},
+        {"op": "drag_widget", "name": "parts.row.3", "to": "parts.top"},
+        {"op": "drag_widget", "name": "gizmo.move.x", "delta": [40, 0]},
+    ]});
+    fs::write(&script, steps.to_string()).unwrap();
+    let run = load_script(&script, &dir.join("out")).unwrap();
+    let targets: Vec<(Option<&str>, [f32; 2])> = run
+        .steps
+        .iter()
+        .map(|step| match &step.op {
+            Op::DragWidget { to, delta, .. } => (to.as_deref(), *delta),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            (Some("parts.row.9"), [0.0, 0.0]),
+            (Some("parts.top"), [0.0, 0.0]),
+            (None, [40.0, 0.0]),
+        ]
+    );
+    // 両方を書く、どちらも書かない、名前でない行き先は、読む段階で断る。
+    for bad in [
+        r#"{"steps":[{"op":"drag_widget","name":"a","to":"b","delta":[1,2]}]}"#,
+        r#"{"steps":[{"op":"drag_widget","name":"a"}]}"#,
+        r#"{"steps":[{"op":"drag_widget","name":"a","to":3}]}"#,
+    ] {
+        fs::write(&script, bad).unwrap();
+        assert!(load_script(&script, &dir.join("out")).is_err(), "{bad}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn paste_texture_parses_path() {
     let dir = scratch("paste-path");

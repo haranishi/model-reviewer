@@ -649,3 +649,152 @@ fn shift_click_selects_the_visible_rows_in_between() {
     click_row(&mut harness, "脚C", egui::Modifiers::SHIFT);
     assert_eq!(picked(&harness), vec![4]);
 }
+
+// ---- 行のドラッグ（親の付け替え）
+
+fn center_of(harness: &egui_kittest::Harness<'static, Session>, label: &str) -> egui::Pos2 {
+    harness.get_by_label(label).rect().center()
+}
+
+/// 行を押して `to` まで運ぶ（まだ離さない）。少しずつ動かして、クリックでなくドラッグにする。
+fn carry_row(harness: &mut egui_kittest::Harness<'static, Session>, label: &str, to: egui::Pos2) {
+    let from = center_of(harness, label);
+    harness.event(egui::Event::PointerMoved(from));
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    for step in 1..=4 {
+        let pos = from + (to - from) * (step as f32 / 4.0);
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.step();
+    }
+    harness.step();
+}
+
+fn drop_at(harness: &mut egui_kittest::Harness<'static, Session>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.step();
+}
+
+fn cursor(harness: &egui_kittest::Harness<'static, Session>) -> egui::CursorIcon {
+    harness.output().platform_output.cursor_icon
+}
+
+/// 行きがけ順の「名前<親の名前」。
+fn outline(harness: &egui_kittest::Harness<'static, Session>) -> Vec<String> {
+    let doc = harness.state().doc.as_ref().unwrap();
+    doc.nodes()
+        .iter()
+        .map(|node| match node.parent {
+            Some(parent) => format!("{}<{}", node.name, doc.nodes()[parent.0 as usize].name),
+            None => node.name.to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn dragging_a_row_onto_another_row_moves_it_inside() {
+    let mut harness = harness(desk());
+    let before = outline(&harness);
+    let to = center_of(&harness, "棚");
+    carry_row(&mut harness, "脚B", to);
+    // 運んでいる間は、文書を変えない。落とせる行の上では、掴んだ手の形になる。
+    assert_eq!(outline(&harness), before);
+    assert_eq!(cursor(&harness), egui::CursorIcon::Grabbing);
+    drop_at(&mut harness, to);
+    assert_eq!(
+        outline(&harness),
+        ["台", "脚A<台", "先A<脚A", "脚C<台", "棚<台", "脚B<棚"]
+    );
+    assert_eq!(
+        harness.state().status_text,
+        "部品 1 個を「棚」の中へ移しました"
+    );
+    assert_eq!(harness.state().history.len(), 1);
+    // ドラッグは選択を変えない（運んだ行を選んでいなかった）。
+    assert!(picked(&harness).is_empty());
+    // 離した後は、ドラッグが終わっている（ポインタを動かしても何も起きない）。
+    let elsewhere = center_of(&harness, "脚A");
+    harness.event(egui::Event::PointerMoved(elsewhere));
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().history.len(), 1);
+    harness.state_mut().apply(Command::Undo);
+    harness.step();
+    assert_eq!(outline(&harness), before);
+}
+
+#[test]
+fn rows_inside_the_carried_part_are_not_drop_targets() {
+    let mut harness = harness(desk());
+    let before = outline(&harness);
+    // 自分の子へ。
+    let to = center_of(&harness, "先A");
+    carry_row(&mut harness, "脚A", to);
+    assert_eq!(cursor(&harness), egui::CursorIcon::NoDrop);
+    drop_at(&mut harness, to);
+    assert_eq!(outline(&harness), before);
+    assert!(harness.state().history.is_empty());
+    // 自分へ（少し動かして同じ行の中で離す）。
+    let own = center_of(&harness, "脚C");
+    carry_row(&mut harness, "脚C", own + egui::vec2(30.0, 2.0));
+    assert_eq!(cursor(&harness), egui::CursorIcon::NoDrop);
+    drop_at(&mut harness, own + egui::vec2(30.0, 2.0));
+    assert_eq!(outline(&harness), before);
+    assert!(harness.state().history.is_empty());
+    // 選んだ行をまとめて運ぶときは、選んだ行のどれも落とし先にならない。
+    click_row(&mut harness, "脚B", egui::Modifiers::NONE);
+    click_row(&mut harness, "棚", egui::Modifiers::COMMAND);
+    let to = center_of(&harness, "棚（基準）");
+    carry_row(&mut harness, "脚B", to);
+    assert_eq!(cursor(&harness), egui::CursorIcon::NoDrop);
+    drop_at(&mut harness, to);
+    assert_eq!(outline(&harness), before);
+    assert!(harness.state().history.is_empty());
+    assert_eq!(picked(&harness), vec![3, 5]);
+}
+
+#[test]
+fn dropping_on_the_heading_moves_to_the_top_level_and_a_selection_moves_together() {
+    let mut harness = harness(desk());
+    // 「部品」の見出しへ落とすと、一番上の階層へ出る。
+    let top = center_of(&harness, "部品");
+    carry_row(&mut harness, "先A", top);
+    assert_eq!(cursor(&harness), egui::CursorIcon::Grabbing);
+    drop_at(&mut harness, top);
+    assert_eq!(
+        outline(&harness),
+        ["台", "脚A<台", "脚B<台", "脚C<台", "棚<台", "先A"]
+    );
+    assert_eq!(
+        harness.state().status_text,
+        "部品 1 個を一番上の階層へ出しました"
+    );
+    // 選んだ行のどれかを運ぶと、選んだ行の全部が動く。選択は同じ部品のまま。
+    click_row(&mut harness, "脚B", egui::Modifiers::NONE);
+    click_row(&mut harness, "脚C", egui::Modifiers::COMMAND);
+    let to = center_of(&harness, "先A");
+    carry_row(&mut harness, "脚B", to);
+    drop_at(&mut harness, to);
+    assert_eq!(
+        outline(&harness),
+        ["台", "脚A<台", "棚<台", "先A", "脚B<先A", "脚C<先A"]
+    );
+    assert_eq!(
+        harness.state().status_text,
+        "部品 2 個を「先A」の中へ移しました"
+    );
+    assert_eq!(picked(&harness), vec![4, 5]);
+    assert_eq!(harness.state().history.len(), 2);
+}

@@ -592,6 +592,9 @@ impl Session {
             Command::SelectRows { ids, primary } => parts::select_rows(self, ids, primary),
             Command::SelectAll => parts::select_all(self),
             Command::Rename { node, name } => tree::rename(self, node, &name),
+            Command::Group => tree::group(self),
+            Command::Ungroup => tree::ungroup(self),
+            Command::MoveInto { node, into } => tree::move_into(self, node, into),
             Command::SetVisible { node, visible } => {
                 if self.block_edit_if_locked() {
                     return;
@@ -1729,6 +1732,9 @@ fn interrupts_transform(cmd: &Command, transform: Option<&Transform>) -> bool {
         | Command::SelectRows { .. }
         | Command::SelectAll
         | Command::Rename { .. }
+        | Command::Group
+        | Command::Ungroup
+        | Command::MoveInto { .. }
         | Command::SetVisible { .. }
         | Command::HideSelected
         | Command::ShowAll

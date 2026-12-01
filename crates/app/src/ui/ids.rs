@@ -12,6 +12,8 @@ pub const PARTS_SHOW_ALL: &str = "parts.show_all";
 pub const PARTS_ROW: &str = "parts.row";
 pub const PARTS_EYE: &str = "parts.eye";
 pub const PARTS_EXPAND: &str = "parts.expand";
+/// 「部品」の見出しの行。行のドラッグで、一番上の階層へ出すときの落とし先。
+pub const PARTS_TOP: &str = "parts.top";
 /// 行の上に重ねる、名前の入力欄。
 pub const PARTS_RENAME: &str = "parts.rename";
 /// 名前の入力を始める合図（F2）。egui の一時の記憶に置き、一覧が受け取って消す。

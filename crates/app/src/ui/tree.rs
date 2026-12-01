@@ -31,6 +31,61 @@ struct TreeMem {
     viewport_h: f32,
     /// 名前を打ち直している行。
     renaming: Option<Renaming>,
+    /// ドラッグで運んでいる行。
+    dragging: Option<NodeKey>,
+}
+
+/// 行のドラッグの、このフレームの様子。運ぶのは、掴んだ行が選択に入っていれば選択の全部、
+/// 入っていなければその行だけ。落とせるのは、運ぶ部分木の外の行と、見出し（一番上の階層）。
+struct RowDrag {
+    node: NodeId,
+    /// 運ぶ部分木の範囲。この中の行へは落とせない（自分と子孫）。
+    ranges: Vec<Range<u32>>,
+    pointer: Option<egui::Pos2>,
+    /// ポインタが行の上にあるか（落とせない行も含む）。
+    over_row: bool,
+    /// 落とす先。`Some(None)` は一番上の階層。
+    target: Option<Option<NodeId>>,
+}
+
+impl RowDrag {
+    fn of(session: &Session, key: NodeKey, pointer: Option<egui::Pos2>) -> Option<Self> {
+        let doc = session.doc.as_ref()?;
+        let node = doc.id_of(key)?;
+        if session.edits_locked() {
+            return None;
+        }
+        let ranges = if session.is_picked(node) {
+            session
+                .selection_roots()
+                .iter()
+                .map(|root| doc.subtree(*root))
+                .collect()
+        } else {
+            vec![doc.subtree(node)]
+        };
+        Some(Self {
+            node,
+            ranges,
+            pointer,
+            over_row: false,
+            target: None,
+        })
+    }
+
+    fn carries(&self, id: NodeId) -> bool {
+        self.ranges.iter().any(|range| range.contains(&id.0))
+    }
+}
+
+/// 落とせる場所の枠。
+fn paint_drop_frame(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_stroke(
+        rect.shrink(1.0),
+        3.0,
+        egui::Stroke::new(1.5, theme::SELECTION),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// 名前の入力の途中。行の上に1行の入力欄を重ねる。Enter で確定し、Esc と欄の外のクリックで戻す。
@@ -43,7 +98,16 @@ struct Renaming {
 }
 
 pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> usize {
-    ui.label("部品");
+    let header = ui.label("部品");
+    // 見出しの行の全幅が、行のドラッグで「一番上の階層へ出す」ときの落とし先になる。
+    let top_rect = egui::Rect::from_min_max(
+        header.rect.min,
+        egui::pos2(
+            ui.max_rect().max.x.max(header.rect.max.x),
+            header.rect.max.y,
+        ),
+    );
+    reg(ids::PARTS_TOP, &header.with_new_rect(top_rect));
     let response = ui.add_enabled(!session.edits_locked(), egui::Button::new("すべて表示"));
     reg(ids::PARTS_SHOW_ALL, &response);
     if response.clicked() {
@@ -66,6 +130,21 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> usi
             selection_ready: false,
             ..TreeMem::default()
         };
+    }
+    // 行のドラッグ。押している間だけ続き、離した回に落とす。
+    let (pointer, down, released) = ui.input(|input| {
+        (
+            input.pointer.interact_pos(),
+            input.pointer.primary_down(),
+            input.pointer.primary_released(),
+        )
+    });
+    let mut drag = mem
+        .dragging
+        .filter(|_| down || released)
+        .and_then(|key| RowDrag::of(session, key, pointer));
+    if drag.is_none() {
+        mem.dragging = None;
     }
     let selection = session.selection;
     let (scroll_row, total) = {
@@ -110,6 +189,13 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> usi
         .id_salt("parts.rows")
         .animated(false)
         .auto_shrink([false, false]);
+    // 一覧が伸びて行が収まるようになったら（選択を外して下の欄が消えた、など）、送りをその回の
+    // うちに詰める。egui に任せると1回遅れ、その1回だけ行が古い位置に描かれる（押した行が
+    // 次の回には別の行になる）。
+    let max_scroll = (content_h - viewport_h).max(0.0);
+    if mem.scroll > max_scroll {
+        area = area.vertical_scroll_offset(max_scroll);
+    }
     if let Some(row) = scroll_row
         && let Some(offset) = reveal_offset(mem.scroll, viewport_h, content_h, row, stride, ROW_H)
     {
@@ -117,12 +203,52 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> usi
     }
     let mut painted = 0;
     let output = area.show_rows(ui, ROW_H, total, |ui, range| {
-        painted = paint_range(ui, session, &mut mem, range, out);
+        painted = paint_range(ui, session, &mut mem, &mut drag, range, out);
     });
     mem.scroll = output.state.clamped_offset().y;
     mem.viewport_h = output.inner_rect.height();
+    if let Some(mut drag) = drag {
+        finish_drag(ui, &mut drag, top_rect, output.inner_rect);
+        if released {
+            if let Some(into) = drag.target {
+                out.push(Command::MoveInto {
+                    node: drag.node,
+                    into,
+                });
+            }
+            mem.dragging = None;
+        }
+    }
     ui.data_mut(|data| data.insert_temp(mem_id, mem));
     painted
+}
+
+/// 行のドラッグの仕上げ。見出しと、一覧の空いた所は「一番上の階層」になる。落とせる場所の枠と、
+/// ポインタの形で、落とせるかどうかを知らせる。
+fn finish_drag(ui: &egui::Ui, drag: &mut RowDrag, top_rect: egui::Rect, list_rect: egui::Rect) {
+    let over_top = drag
+        .pointer
+        .is_some_and(|pos| top_rect.contains(pos) || (list_rect.contains(pos) && !drag.over_row));
+    if over_top {
+        drag.target = Some(None);
+    }
+    let painter = ui.painter();
+    // 運んでいる間は、見出しの右に、落とすとどうなるかを出す。
+    painter.text(
+        egui::pos2(top_rect.min.x + 44.0, top_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "ここへ落とすと一番上へ",
+        egui::FontId::proportional(theme::BODY_SIZE - 1.0),
+        theme::TEXT_WEAK,
+    );
+    if over_top {
+        paint_drop_frame(painter, top_rect.expand2(egui::vec2(2.0, 1.0)));
+    }
+    ui.ctx().set_cursor_icon(if drag.target.is_some() {
+        egui::CursorIcon::Grabbing
+    } else {
+        egui::CursorIcon::NoDrop
+    });
 }
 
 /// 選択行がすでに見えていれば動かさない。見えないときだけ、内容の高さ以内で収まる位置へ送る。
@@ -194,6 +320,7 @@ fn paint_range(
     ui: &mut egui::Ui,
     session: &Session,
     mem: &mut TreeMem,
+    drag: &mut Option<RowDrag>,
     range: Range<usize>,
     out: &mut Vec<Command>,
 ) -> usize {
@@ -203,7 +330,7 @@ fn paint_range(
     };
     let count = indices.len();
     for index in indices {
-        paint_row(ui, session, mem, index, out);
+        paint_row(ui, session, mem, drag, index, out);
     }
     count
 }
@@ -212,6 +339,7 @@ fn paint_row(
     ui: &mut egui::Ui,
     session: &Session,
     mem: &mut TreeMem,
+    drag: &mut Option<RowDrag>,
     index: usize,
     out: &mut Vec<Command>,
 ) {
@@ -271,11 +399,31 @@ fn paint_row(
         rename_field(ui, mem, id, name_rect, out);
         return;
     }
+    // 行は、押して動かさずに離すとクリック（選択）、動かすとドラッグ（親の付け替え）になる。
     let row = ui.interact(
         name_rect,
         egui::Id::unique((ids::PARTS_ROW, id.0)),
-        egui::Sense::click(),
+        if locked {
+            egui::Sense::click()
+        } else {
+            egui::Sense::click_and_drag()
+        },
     );
+    if !locked && row.drag_started_by(egui::PointerButton::Primary) {
+        mem.dragging = Some(key);
+    }
+    // 運んでいる間、ポインタの下の行が落とし先になる。自分と子孫には枠を出さない。
+    if let Some(drag) = drag.as_mut()
+        && drag
+            .pointer
+            .is_some_and(|pos| rect.contains(pos) && ui.clip_rect().contains(pos))
+    {
+        drag.over_row = true;
+        if !drag.carries(id) {
+            drag.target = Some(Some(id));
+            paint_drop_frame(&painter, rect);
+        }
+    }
 
     let eye_label = if !own {
         format!("非表示 {name}")

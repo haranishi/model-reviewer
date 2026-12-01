@@ -44,7 +44,7 @@ impl Refusal {
                 format!("「{name}」を、自分の中へは移せません")
             }
             Self::NotSeparable { name } => format!(
-                "「{name}」は、軸ごとに倍率の違う部品の下では形を保てません。親の拡大をそろえるか、部品の回転を戻してください"
+                "「{name}」は移せません。軸ごとに倍率の違う部品が間にあり、形を保てません。親の拡大をそろえるか、部品の回転を戻してください"
             ),
             Self::ZeroScaleParent { name } => {
                 format!("大きさが 0 の部品「{name}」の下へは移せません")

@@ -170,9 +170,11 @@ enum Op {
     },
     /// 登録した名前の部品の中心から、`delta`（画面のポイント）だけドラッグする。押す前に1フレーム
     /// その位置へポインタを置く（触れてから現れる操作域、たとえばハンドルが押下を受けられるように）。
+    /// `to` に別の部品の名前を書くと、`delta` の代わりに、その部品の中心まで運ぶ（一覧の行から行へ）。
     DragWidget {
         name: String,
         delta: [f32; 2],
+        to: Option<String>,
         button: egui::PointerButton,
         modifiers: egui::Modifiers,
         frames: u32,
@@ -623,6 +625,7 @@ impl Automation {
             Op::DragWidget {
                 name,
                 delta,
+                to,
                 button,
                 modifiers,
                 frames,
@@ -643,7 +646,16 @@ impl Automation {
                     return Ok(());
                 }
                 let from = rect.center();
-                let to = from + egui::vec2(delta[0], delta[1]);
+                let to = match &to {
+                    Some(target) => match widget_rect(ctx, target) {
+                        Some(rect) => rect.center(),
+                        None => {
+                            self.note(format!("{target} がありません"));
+                            return Ok(());
+                        }
+                    },
+                    None => from + egui::vec2(delta[0], delta[1]),
+                };
                 if let Some(run) = &mut self.run {
                     run.drag = Some(Drag {
                         from,

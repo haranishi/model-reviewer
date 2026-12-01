@@ -15,7 +15,8 @@
   - 追加する試験（単体）: `core/src/reparent.rs` の中に、同じ親なら `local` が1ビットも変わらないこと、ワールド行列が相対 1e-6 以内で保たれること、自分の子孫・分けられない行列・大きさ 0 の親・替えられないノードを断ること。`gltf/tests/detect.rs` に `fixed_parents_lists_skins_joints_and_animation_targets`（素材は、スキン・骨・アニメーションを持つ今ある `testdata::rich_glb`）
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core reparent`、`cargo test -p model-reviewer-gltf --test detect`
   - _Boundary: `core/src/{reparent,lib}.rs`、`gltf/src/build.rs`、`gltf/tests/detect.rs`_ ／ _Depends: C0、D1_ ／ _Requirements: 4.3, 4.4_
-- [ ] 3.3 T3 まとめる・ばらす・行のドラッグ（同じ文書の全部）
+- [x] 3.3 T3 まとめる・ばらす・行のドラッグ（同じ文書の全部）
+  - 済み（2026-12-01）: 全 946 件（`group.rs` 11、`tree.rs` 3、`export.rs` 1、`gltf/tests/export.rs` 2、`automation` 1）。実機で `group-1`・`group-2`・`edit-3`・`desk-1` が成功。設計へ足した点: 見出しの行を落とし先にした、ばらすのやり直しは出した子の全部を選ぶ、一覧の送りをその回のうちに詰める（[design-a-tree.md](design-a-tree.md)）。境界の外で直したもの: `core/src/history.rs`（やり直しの後の選択）、`core/src/reparent.rs`（断る文の語順）、`docs/guide/09-shortcuts.md` と `toolrail.rs`（キーの行）
   - `Command` の `Group`・`Ungroup`・`MoveInto`、キー（Cmd+G、Shift+Cmd+G）、行のドラッグと落とせる行の枠、断る理由の文、取り消しの後の選択。自動操作の `drag_widget` の `to`
   - 追加する試験: 単体は `app/tests/group.rs`（新規）に、まとめる → 取り消し → やり直し、ばらす、付け替え、断る条件の全部（断った後に文書が変わらない）、書きかけの注釈。`gltf/tests/export.rs` に `reparented_and_grouped_scene_reopens_within_1e_5` と `exporting_grouped_scene_twice_adds_nothing`。自動操作は `group-1.json`・`group-2.json`（新規）と `drag_widget_takes_a_target`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test group`、`cargo test -p model-reviewer-gltf --test export`、実機で `group-1`・`group-2` と既存の `edit-3`・`desk-1`

@@ -1468,3 +1468,90 @@ fn undoing_an_exported_shape_then_adding_another_exports_and_reopens() {
         world_of(&session, "球")
     ));
 }
+
+/// 並び・親子・置き場所が、書き出して開き直したものと同じであること。
+fn assert_same_tree(reopened: &Session, session: &Session) {
+    assert_eq!(names(reopened), names(session));
+    let (a, b) = (
+        reopened.doc.as_ref().unwrap(),
+        session.doc.as_ref().unwrap(),
+    );
+    for (x, y) in a.nodes().iter().zip(b.nodes()) {
+        assert_eq!(x.parent, y.parent, "{}", x.name);
+        for (p, q) in x.world.to_cols_array().iter().zip(y.world.to_cols_array()) {
+            assert!((p - q).abs() <= 1e-5, "{}: {p} と {q}", x.name);
+        }
+    }
+}
+
+#[test]
+fn grouped_and_reparented_parts_export_reopen_and_export_again() {
+    // まとめる → 一番上へ出す → 書き出す → 開き直す。続けて、ばらす・取り消しの後も書き出せる。
+    let dir = scratch("group-twice");
+    let (mut session, _) = open_glb(&dir, "sample.glb", &sample_glb());
+    let base_names = names(&session);
+    session.apply(Command::Select(Some(NodeId(3))));
+    session.apply(Command::SelectToggle(NodeId(11)));
+    session.apply(Command::Group);
+    assert_eq!(session.status_text, "部品 2 個をまとめました");
+    let spare = names(&session)
+        .iter()
+        .position(|name| name == "spare")
+        .unwrap();
+    session.apply(Command::MoveInto {
+        node: NodeId(spare as u32),
+        into: None,
+    });
+    assert_eq!(session.status_text, "部品 1 個を一番上の階層へ出しました");
+    assert!(session.doc_unsaved());
+    let export = |session: &mut Session, name: &str| {
+        let path = dir.join(name);
+        session.apply(Command::ExportGlb(path.clone()));
+        pump_export(session);
+        assert!(
+            session.export_error().is_none(),
+            "{:?}",
+            session.export_error()
+        );
+        session.apply(Command::DismissDialog);
+        path
+    };
+    let first = export(&mut session, "first.glb");
+    assert!(!session.doc_unsaved());
+    let reopened = reopen(&first);
+    assert_eq!(reopened.doc.as_ref().unwrap().node_count(), 13);
+    assert_same_tree(&reopened, &session);
+    assert_eq!(reopened.placed_triangles(), session.placed_triangles());
+
+    // 何も変えずにもう一度書き出しても、部品もメッシュも増えない。
+    let second = export(&mut session, "second.glb");
+    let again = reopen(&second);
+    assert_same_tree(&again, &session);
+    assert_eq!(
+        again.model.as_ref().unwrap().stats,
+        reopened.model.as_ref().unwrap().stats
+    );
+
+    // ばらして書き出す（まとめ役のノードはシーンから外れる）。
+    let group = names(&session)
+        .iter()
+        .position(|name| name == "まとめ")
+        .unwrap();
+    session.apply(Command::Select(Some(NodeId(group as u32))));
+    session.apply(Command::Ungroup);
+    assert_eq!(session.status_text, "ばらして、部品 2 個を出しました");
+    let third = export(&mut session, "third.glb");
+    let ungrouped = reopen(&third);
+    assert_eq!(ungrouped.doc.as_ref().unwrap().node_count(), 12);
+    assert_same_tree(&ungrouped, &session);
+
+    // 全部を取り消して書き出すと、開いたときの並びに戻る。
+    for _ in 0..3 {
+        session.apply(Command::Undo);
+    }
+    assert_eq!(names(&session), base_names);
+    let fourth = export(&mut session, "fourth.glb");
+    let restored = reopen(&fourth);
+    assert_same_tree(&restored, &session);
+    assert_eq!(names(&restored), base_names);
+}

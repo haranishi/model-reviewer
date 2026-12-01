@@ -214,6 +214,8 @@ struct Reselection {
     primary: Option<NodeKey>,
     /// 選ぶ並び（選んだ順。基準が最後）。
     keys: Vec<NodeKey>,
+    /// やり直しのあとで選ぶ並び（操作が作った部品や、中から出した部品）。空なら `primary` の1個。
+    after: Vec<NodeKey>,
 }
 
 /// 1回分の操作。版の番号は `History::push` が振る。
@@ -251,7 +253,31 @@ impl Step {
             _ => false,
         };
         if !single {
-            self.select = Reselect::Many(Box::new(Reselection { primary, keys }));
+            self.select = Reselect::Many(Box::new(Reselection {
+                primary,
+                keys,
+                after: Vec::new(),
+            }));
+        }
+        self
+    }
+
+    /// やり直しのあとで選ぶ並びを付ける（ばらして出した部品の全部）。複製は付けない
+    /// （やり直しの後は基準の写し1個、という今までの決まりを保つ）。
+    /// 1個以下なら、`new` に渡した部品を選ぶのと同じなので、何も足さない。
+    pub fn with_selection_after(mut self, after: Vec<NodeKey>) -> Self {
+        if after.len() < 2 {
+            return self;
+        }
+        let primary = self.select();
+        if let Reselect::Many(many) = &mut self.select {
+            many.after = after;
+        } else {
+            self.select = Reselect::Many(Box::new(Reselection {
+                primary,
+                keys: Vec::new(),
+                after,
+            }));
         }
         self
     }
@@ -273,12 +299,20 @@ impl Step {
         }
     }
 
+    /// やり直しのあとで選ぶ並び。`with_selection_after` で付けていなければ空。
+    pub fn selection_after(&self) -> &[NodeKey] {
+        match &self.select {
+            Reselect::Many(many) => &many.after,
+            _ => &[],
+        }
+    }
+
     /// 履歴の上限に数える大きさ（バイトの見積もり）。
     pub fn bytes(&self) -> u64 {
         let selection = match &self.select {
             Reselect::Many(many) => {
                 std::mem::size_of::<Reselection>()
-                    + many.keys.len() * std::mem::size_of::<NodeKey>()
+                    + (many.keys.len() + many.after.len()) * std::mem::size_of::<NodeKey>()
             }
             _ => 0,
         };
@@ -320,6 +354,8 @@ pub struct Applied {
     pub select: Option<NodeKey>,
     /// 取り消し・やり直しのあとで選ぶ並び（`Step::with_selection`）。空なら `select` の1個だけ。
     pub selection: Vec<NodeKey>,
+    /// やり直しのあとで選ぶ並び（`Step::with_selection_after`）。空なら `select` の1個だけ。
+    pub selection_after: Vec<NodeKey>,
     /// まとめた構造変更（`RemoveMany`・`InsertMany`・`MoveNodes`）を適用した回数。番号のずれは
     /// `remaps` に入らないので、選択と下書きは鍵から引き直す。
     pub batches: u32,
@@ -569,6 +605,7 @@ fn apply_step(
     let mut applied = Applied {
         select: step.select(),
         selection: step.selection().to_vec(),
+        selection_after: step.selection_after().to_vec(),
         label: step.label,
         ..Applied::default()
     };

@@ -58,6 +58,16 @@ pub enum Command {
         node: NodeId,
         name: String,
     },
+    /// 選んだ部品を、新しい空の部品（まとめ役）の子にする。見た目は変えない。
+    Group,
+    /// 選んだまとめ役をばらす（子を外へ出し、まとめ役を取り除く）。
+    Ungroup,
+    /// 一覧の行のドラッグ。`node` が選択に入っていれば選択の全部を、入っていなければその行だけを、
+    /// `into` の子の末尾（`None` は一番上の階層）へ移す。見た目は変えない。
+    MoveInto {
+        node: NodeId,
+        into: Option<NodeId>,
+    },
     SetVisible {
         node: NodeId,
         visible: bool,

@@ -30,6 +30,8 @@
 | 編集 | やり直す | Shift+Cmd+Z | Shift+Ctrl+Z |
 | 編集 | 複製 | Cmd+D | Ctrl+D |
 | 編集 | 名前を変える | F2 | F2 |
+| 編集 | まとめる | Cmd+G | Ctrl+G |
+| 編集 | ばらす | Shift+Cmd+G | Shift+Ctrl+G |
 | 編集 | 画像を貼る | Cmd+T | Ctrl+T |
 | 編集 | 画像を外す | 未割り当て | 未割り当て |
 | 道具 | 選択 | V | V |

@@ -186,15 +186,32 @@ fn parse_step(value: &Value) -> Result<Step, String> {
                     "timeout_secs",
                     "name",
                     "delta",
+                    "to",
                     "button",
                     "modifiers",
                     "frames",
                     "sample_every",
                 ],
             )?;
+            // 行き先は、動かす量（`delta`）か、別の部品の名前（`to`）のどちらか1つで書く。
+            let to = match map.get("to") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or("to は部品の名前です")?,
+                ),
+            };
+            let delta = match (&to, map.contains_key("delta")) {
+                (Some(_), true) => return Err("delta と to は、どちらか1つを書きます".to_owned()),
+                (Some(_), false) => [0.0, 0.0],
+                (None, _) => parse_pair(map, "delta")?,
+            };
             Op::DragWidget {
                 name: required_string(map, "name")?,
-                delta: parse_pair(map, "delta")?,
+                delta,
+                to,
                 button: parse_button(map.get("button"))?,
                 modifiers: parse_modifiers(map.get("modifiers"))?,
                 frames: parse_frames(map.get("frames"))?,

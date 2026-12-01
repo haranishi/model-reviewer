@@ -51,6 +51,8 @@ pub struct StlRequest {
     pub base: Arc<Model>,
     pub added: Vec<Arc<Primitive>>,
     pub parts: Vec<StlPartSpec>,
+    /// 部品の表を作る前の、プロセスのメモリ。増え方の起点にする（無ければ、書き出しの始めに採る）。
+    pub start_mem: Option<u64>,
     pub options: StlWriteOptions,
 }
 
@@ -261,8 +263,10 @@ fn run(
             "保存先がフォルダです".to_owned(),
         )));
     }
-    let start_mem = metrics::sample_memory();
-    let mut peak_mem = start_mem;
+    let now_mem = metrics::sample_memory();
+    let start_mem = request.start_mem.or(now_mem);
+    // 最大値は、起点と今の大きい方から始める（表を作った分を入れる）。
+    let mut peak_mem = start_mem.max(now_mem);
     let sample = |peak: &mut Option<u64>| {
         if let Some(now) = metrics::sample_memory() {
             *peak = Some(peak.map_or(now, |prev| prev.max(now)));

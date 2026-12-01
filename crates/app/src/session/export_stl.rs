@@ -150,6 +150,8 @@ pub(super) fn export_stl(session: &mut Session, path: PathBuf, choice: StlChoice
     session.export_panel = false;
     session.export_copy = None;
     session.export_copy_error = None;
+    // メモリの増え方は、部品の表を作る前から数える。
+    let start_mem = crate::metrics::sample_memory();
     let Some(picked) = pick_parts(session, choice.selected_only) else {
         refuse(session, "モデルが開いていません。".to_owned());
         return;
@@ -174,6 +176,7 @@ pub(super) fn export_stl(session: &mut Session, path: PathBuf, choice: StlChoice
         base: doc.base().clone(),
         added: doc.added_primitives().to_vec(),
         parts: picked.parts,
+        start_mem,
         options: StlWriteOptions {
             unit: choice.unit,
             up: choice.up,

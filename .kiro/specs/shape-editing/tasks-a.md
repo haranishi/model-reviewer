@@ -50,7 +50,8 @@
   - _Boundary: `core/src/{selection,scene,history,lib}.rs`、`render/src/plan.rs`、組み立ての直し（全クレート。機械的な直しだけ）_ ／ _Depends: なし_ ／ _Requirements: 2.6, 2.7, 3.6, 3.9_
 
 - [ ] 2. まとめて選ぶ
-- [ ] 2.1 R1 描画：複数の範囲（[design-a-data.md](design-a-data.md) の「描画との境界」）
+- [x] 2.1 R1 描画：複数の範囲（[design-a-data.md](design-a-data.md) の「描画との境界」）
+  - 済み（2026-12-01）: GPU なし 4 件（`plan.rs` 3、定数のバイト列 1）、GPU 4 件。`--include-ignored` で全 961 件が通る。撮った画像で、基準が太く、ほかが細いことを目で確かめた。範囲を分ける関数は `render::plan::split_selection`
   - 印（`FLAG_PICKED`）と、前との差だけを書く処理。インスタンスを作り直した後の付け直し。強調・変形・輪郭のシェーダー。輪郭の2段階と、低い値用のパイプライン（初めて要るときに作る）。`RenderStats` に印を書いた回数とパイプラインを作った回数
   - 追加する試験（単体）: `render/tests/plan.rs` に、範囲の並びから印を付ける位置が決まること、差だけを書くこと、1個のときの定数のバイト列が今と同じこと。GPU（`#[ignore]`）: `two_parts_get_outlines_and_the_primary_is_thicker`、`picked_parts_move_with_the_drag`、`single_selection_image_is_unchanged`、`flags_survive_instance_rebuild`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-render`、GPU のある環境で `cargo test -p model-reviewer-render --locked -- --include-ignored`

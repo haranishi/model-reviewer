@@ -1,5 +1,7 @@
 //! GPUが要る試験。手で組んだ形状を画像へ描いて読み戻し、`target/tmp/render-gpu/` にPNGで残す。
 //! 画素を基準画像と比べることはしない（GPUの違いで割れる）。中心の色・選択の有無・大きさで確かめる。
+// 選択の範囲の並びは、範囲1つだけのこともある（意図して書いている）。
+#![allow(clippy::single_range_in_vec_init)]
 
 mod common;
 
@@ -530,4 +532,158 @@ fn writes_sample_initial_view() {
     write_png(&path, image.width, image.height, &image.rgba);
     let foreground = count(&image, |_, _, pixel| !is_background(pixel));
     assert!(foreground > 1000, "見本が描かれていない: {foreground}");
+}
+
+// ---- 複数の選択（定数で送る範囲1つと、インスタンスの印）
+
+/// 右の四面体（4）を定数の範囲、左上の灰色の箱（6）を印で選ぶ。`primary` が基準の部品。
+fn two_picked(primary: std::ops::Range<u32>) -> FrameParams {
+    FrameParams {
+        others: vec![6..7].into(),
+        primary: Some(primary),
+        ..frame(SIZE, Some(4..5))
+    }
+}
+
+/// `plain` には無く `image` にある輪郭の画素の数（`left` が真なら画面の左3割、偽なら右3割）。
+fn outline_added(image: &Image, plain: &Image, left: bool) -> usize {
+    count(image, |x, y, p| {
+        let side = if left {
+            x < image.width * 3 / 10
+        } else {
+            x > image.width * 7 / 10
+        };
+        side && is_outline(p) && !is_outline(plain.pixel(x, y))
+    })
+}
+
+#[test]
+#[ignore = "GPUが必要"]
+fn two_parts_get_outlines_and_the_primary_is_thicker() {
+    let (device, queue) = device();
+    let mut renderer = SceneRenderer::new(&device);
+    let m = Arc::new(scene());
+    upload_all(&mut renderer, &device, &queue, &m);
+    let plain = draw(&mut renderer, &device, &queue, &frame(SIZE, None));
+    assert_eq!(renderer.stats().dim_outline_pipelines, 0);
+    // 基準が左の箱。
+    let box_primary = draw(&mut renderer, &device, &queue, &two_picked(6..7));
+    save(&box_primary, "multi-primary-box.png");
+    // 基準が右の四面体。
+    let tetra_primary = draw(&mut renderer, &device, &queue, &two_picked(4..5));
+    save(&tetra_primary, "multi-primary-tetra.png");
+
+    let left_thick = outline_added(&box_primary, &plain, true);
+    let left_thin = outline_added(&tetra_primary, &plain, true);
+    let right_thin = outline_added(&box_primary, &plain, false);
+    let right_thick = outline_added(&tetra_primary, &plain, false);
+    // どちらの部品にも輪郭が出て、基準のほうが太い。
+    assert!(
+        left_thin > 20 && right_thin > 20,
+        "{left_thin} {right_thin}"
+    );
+    assert!(left_thick * 2 > left_thin * 3, "{left_thick} {left_thin}");
+    assert!(
+        right_thick * 2 > right_thin * 3,
+        "{right_thick} {right_thin}"
+    );
+    // 印は選んだときに1回だけ書く（基準を替えても書き直さない）。低い値のパイプラインも1回。
+    let stats = renderer.stats();
+    assert_eq!(stats.picked_flag_writes, 1);
+    assert_eq!(stats.dim_outline_pipelines, 1);
+    // 選択を外すと、印を外す1回だけを書き、絵は元に戻る。
+    let cleared = draw(&mut renderer, &device, &queue, &frame(SIZE, None));
+    assert_eq!(renderer.stats().picked_flag_writes, 2);
+    assert_eq!(common::differing_pixels(&cleared.rgba, &plain.rgba, 0), 0);
+}
+
+#[test]
+#[ignore = "GPUが必要"]
+fn picked_parts_move_with_the_drag() {
+    use model_reviewer_render::DragPreview;
+    let (device, queue) = device();
+    let mut renderer = SceneRenderer::new(&device);
+    let m = Arc::new(scene());
+    upload_all(&mut renderer, &device, &queue, &m);
+    let drag = Some(DragPreview {
+        nodes: 4..5,
+        world_delta: Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)),
+    });
+    let still = draw(&mut renderer, &device, &queue, &two_picked(6..7));
+    let sent = renderer.stats().uploaded_bytes;
+    let moving = FrameParams {
+        drag: drag.clone(),
+        ..two_picked(6..7)
+    };
+    let moved = draw(&mut renderer, &device, &queue, &moving);
+    save(&moved, "multi-drag.png");
+    // ドラッグ中に送るのは定数だけ（形状もインスタンスも送らない）。
+    assert_eq!(renderer.stats().uploaded_bytes, sent);
+    let changed = |a: &Image, b: &Image, left: bool| {
+        count(a, |x, y, p| {
+            let side = if left {
+                x < a.width * 3 / 10
+            } else {
+                x > a.width * 7 / 10
+            };
+            side && p != b.pixel(x, y)
+        })
+    };
+    // 定数の範囲の四面体（右）も、印の付いた箱（左）も動く。
+    assert!(changed(&moved, &still, false) > 200);
+    assert!(changed(&moved, &still, true) > 200);
+    // 印の無い選択（範囲1つ）なら、左の箱は動かない。
+    let single_still = draw(&mut renderer, &device, &queue, &frame(SIZE, Some(4..5)));
+    let single_moving = FrameParams {
+        drag,
+        ..frame(SIZE, Some(4..5))
+    };
+    let single_moved = draw(&mut renderer, &device, &queue, &single_moving);
+    assert_eq!(changed(&single_moved, &single_still, true), 0);
+    assert!(changed(&single_moved, &single_still, false) > 200);
+}
+
+#[test]
+#[ignore = "GPUが必要"]
+fn single_selection_image_is_unchanged() {
+    let (device, queue) = device();
+    let mut renderer = SceneRenderer::new(&device);
+    let m = Arc::new(scene());
+    upload_all(&mut renderer, &device, &queue, &m);
+    let before = renderer.stats();
+    // 基準の範囲を渡しても渡さなくても、選択が1個なら同じ絵。
+    let old_style = draw(&mut renderer, &device, &queue, &frame(SIZE, Some(5..6)));
+    let with_primary = FrameParams {
+        primary: Some(5..6),
+        ..frame(SIZE, Some(5..6))
+    };
+    let new_style = draw(&mut renderer, &device, &queue, &with_primary);
+    assert_eq!(
+        common::differing_pixels(&old_style.rgba, &new_style.rgba, 0),
+        0
+    );
+    // インスタンスは書かず、低い値のパイプラインも作らない。
+    let after = renderer.stats();
+    assert_eq!(after.uploaded_bytes, before.uploaded_bytes);
+    assert_eq!(after.picked_flag_writes, 0);
+    assert_eq!(after.dim_outline_pipelines, 0);
+}
+
+#[test]
+#[ignore = "GPUが必要"]
+fn flags_survive_instance_rebuild() {
+    let (device, queue) = device();
+    let mut renderer = SceneRenderer::new(&device);
+    let m = Arc::new(scene());
+    upload_all(&mut renderer, &device, &queue, &m);
+    let params = two_picked(6..7);
+    let before = draw(&mut renderer, &device, &queue, &params);
+    assert_eq!(renderer.stats().picked_flag_writes, 1);
+    // 表示の切り替えや構造の変更で、インスタンスを作り直す。
+    renderer.set_instances(&device, &queue, &m, &Visibility::all_visible(m.nodes.len()));
+    let after = draw(&mut renderer, &device, &queue, &params);
+    save(&after, "multi-rebuilt.png");
+    // 作り直した後に付け直すので、輪郭も強調も前と同じ。
+    assert_eq!(renderer.stats().picked_flag_writes, 2);
+    assert_eq!(common::differing_pixels(&before.rgba, &after.rgba, 0), 0);
 }

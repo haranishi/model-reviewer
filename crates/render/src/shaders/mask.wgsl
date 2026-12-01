@@ -21,7 +21,7 @@ struct MaskOut {
 @vertex
 fn vs_main(v: VertexIn) -> MaskOut {
     var world = mat4x4<f32>(v.world0, v.world1, v.world2, v.world3);
-    if (in_drag(v.ids.x)) {
+    if (in_drag(v.ids.x, v.ids.y)) {
         world = frame.drag_delta * world;
     }
     let wp = world * vec4<f32>(v.position, 1.0);
@@ -37,4 +37,13 @@ fn fs_main(in: MaskOut) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}
+
+// 基準でない選択の分。低い値を書き、後から基準の部品が 1 で上書きする（輪郭の太さを分ける）。
+@fragment
+fn fs_dim(in: MaskOut) -> @location(0) vec4<f32> {
+    if (section_cut(in.world_pos)) {
+        discard;
+    }
+    return vec4<f32>(0.5, 0.0, 0.0, 1.0);
 }

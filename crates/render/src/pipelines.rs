@@ -215,6 +215,9 @@ pub struct Pipelines {
     pub line_only: Option<wgpu::RenderPipeline>,
     pub grid: wgpu::RenderPipeline,
     pub mask: wgpu::RenderPipeline,
+    /// 基準でない選択のマスク。初めて要るときに作る（`mask_dim`）。
+    pub mask_dim: OnceLock<wgpu::RenderPipeline>,
+    mask_layout: wgpu::PipelineLayout,
     pub outline: wgpu::RenderPipeline,
 }
 
@@ -439,39 +442,7 @@ impl Pipelines {
             multiview_mask: None,
             cache: None,
         });
-        let primitive = wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None,
-            ..Default::default()
-        };
-        let mask = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("selection mask"),
-            layout: Some(&frame_layout),
-            vertex: wgpu::VertexState {
-                module: &layouts.mask_module,
-                entry_point: Some("vs_main"),
-                buffers: &[
-                    Some(vertex_layout()),
-                    Some(instance_layout(&MASK_INSTANCE_ATTRS)),
-                ],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            primitive,
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &layouts.mask_module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: MASK_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let mask = mask_pipeline(device, layouts, &frame_layout, "selection mask", "fs_main");
         let outline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("selection outline"),
             layout: Some(&outline_layout),
@@ -510,9 +481,67 @@ impl Pipelines {
             line_only,
             grid,
             mask,
+            mask_dim: OnceLock::new(),
+            mask_layout: frame_layout,
             outline,
         }
     }
+
+    /// 基準でない選択のマスク（低い値）のパイプライン。無ければ作る。選択の範囲が2つ以上に
+    /// なるまで要らないので、初めて要るときに作る。
+    pub fn mask_dim(&self, device: &wgpu::Device, layouts: &Layouts) -> &wgpu::RenderPipeline {
+        self.mask_dim.get_or_init(|| {
+            mask_pipeline(
+                device,
+                layouts,
+                &self.mask_layout,
+                "selection mask (dim)",
+                "fs_dim",
+            )
+        })
+    }
+}
+
+/// 選択のマスクを描くパイプライン。`fragment` は書く値を決める入口（`fs_main` は 1、`fs_dim` は 0.5）。
+fn mask_pipeline(
+    device: &wgpu::Device,
+    layouts: &Layouts,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    fragment: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &layouts.mask_module,
+            entry_point: Some("vs_main"),
+            buffers: &[
+                Some(vertex_layout()),
+                Some(instance_layout(&MASK_INSTANCE_ATTRS)),
+            ],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &layouts.mask_module,
+            entry_point: Some(fragment),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: MASK_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 #[cfg(test)]

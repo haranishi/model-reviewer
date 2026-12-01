@@ -1,4 +1,6 @@
 //! GPUの要らない試験：ページ分割と上限、形状の共有、インスタンスの並び。
+// 選択の範囲の並びは、範囲1つだけのこともある（意図して書いている）。
+#![allow(clippy::single_range_in_vec_init)]
 
 mod common;
 
@@ -393,4 +395,101 @@ fn mirrored_parts_are_marked_when_the_determinant_is_negative() {
     // 鏡写しの印と法線の印は、同じ場所に独立して立つ。
     assert_eq!(flags[3], FLAG_MIRRORED | FLAG_DERIVE_NORMAL);
     assert_eq!(flags[1] & FLAG_DERIVE_NORMAL, 0);
+}
+
+// ---- 選択の範囲が複数のとき（定数で送る1つと、インスタンスの印で送る残り）
+
+#[test]
+fn the_widest_range_goes_to_the_uniform_and_the_rest_get_flags() {
+    use model_reviewer_render::plan::split_selection;
+    // 1個・範囲1つ・全部は、残りが空（選択が1個だった頃と同じ値で、インスタンスは書かない）。
+    assert_eq!(split_selection(&[]), (None, vec![]));
+    assert_eq!(split_selection(&[4..9]), (Some(4..9), vec![]));
+    // 子孫の多い範囲が定数に入り、残りが印になる。
+    assert_eq!(
+        split_selection(&[1..2, 4..50_004, 60_000..60_001]),
+        (Some(4..50_004), vec![1..2, 60_000..60_001])
+    );
+    // 同じ広さなら前のもの。空の範囲は捨てる。
+    assert_eq!(
+        split_selection(&[2..3, 5..5, 7..8]),
+        (Some(2..3), vec![7..8])
+    );
+}
+
+#[test]
+fn only_the_difference_between_two_selections_is_rewritten() {
+    use model_reviewer_render::instances::picked_diff;
+    assert_eq!(picked_diff(&[], &[]), vec![]);
+    assert_eq!(picked_diff(&[2..4], &[2..4]), vec![]);
+    assert_eq!(
+        picked_diff(&[], &[2..4, 7..8]),
+        vec![(2..4, true), (7..8, true)]
+    );
+    assert_eq!(
+        picked_diff(&[2..4, 7..8], &[]),
+        vec![(2..4, false), (7..8, false)]
+    );
+    // 1つ足しただけなら、足した範囲だけ。
+    assert_eq!(picked_diff(&[2..4], &[2..4, 9..10]), vec![(9..10, true)]);
+    // 範囲が伸び縮みしたら、端の差だけ。
+    assert_eq!(
+        picked_diff(&[2..6], &[4..8]),
+        vec![(2..4, false), (6..8, true)]
+    );
+    assert_eq!(
+        picked_diff(&[0..10], &[3..5]),
+        vec![(0..3, false), (5..10, false)]
+    );
+}
+
+#[test]
+fn flags_mark_the_instances_of_the_picked_parts() {
+    use model_reviewer_render::instances::FLAG_PICKED;
+    // 0 根（描画なし）、1 立方体、2 立方体と四面体、3 立方体。
+    let part = |name: &'static str, x: f32, draws: Vec<(u32, [f32; 4])>| {
+        node(
+            name,
+            Some(0),
+            trs(Vec3::ONE, Quat::IDENTITY, Vec3::X * x),
+            draws,
+        )
+    };
+    let m = model(
+        vec![cube(true), tetra()],
+        vec![
+            node("root", None, Affine3A::IDENTITY, vec![]),
+            part("a", 0.0, vec![(0, GREY)]),
+            part("b", 1.0, vec![(0, GREY), (1, GREY)]),
+            part("c", 2.0, vec![(0, GREY)]),
+        ],
+    );
+    let mut list = instances::build(&m, &|_| true);
+    assert_eq!(list.nodes, vec![1, 2, 3, 2]);
+    let picked = |list: &instances::InstanceList| -> Vec<bool> {
+        list.raw
+            .iter()
+            .map(|raw| raw.ids[1] & FLAG_PICKED != 0)
+            .collect()
+    };
+    assert_eq!(picked(&list), vec![false; 4]);
+    // 部品 2 に付けると、その2つのインスタンス（立方体の並びの 1 番目と、四面体）だけが変わる。
+    let mut changed = Vec::new();
+    list.set_picked(&(2..3), true, &mut changed);
+    changed.sort_unstable();
+    assert_eq!(changed, vec![1, 3]);
+    assert_eq!(picked(&list), vec![false, true, false, true]);
+    // ほかの印（法線）は残る。
+    assert_eq!(list.raw[3].ids[1] & FLAG_DERIVE_NORMAL, FLAG_DERIVE_NORMAL);
+    // もう一度同じ範囲に付けても、書き直す位置は無い。
+    changed.clear();
+    list.set_picked(&(2..3), true, &mut changed);
+    assert!(changed.is_empty());
+    // 表の外の番号は無視する。確定した変形の部分更新（patch）は印を保つ。
+    list.set_picked(&(3..99), true, &mut changed);
+    assert_eq!(changed, vec![2]);
+    let before = picked(&list);
+    assert_eq!(before, vec![false, true, true, true]);
+    list.set_picked(&(2..3), false, &mut Vec::new());
+    assert_eq!(picked(&list), vec![false, false, true, false]);
 }

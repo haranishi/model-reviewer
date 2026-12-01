@@ -71,6 +71,28 @@ pub struct FrameParams {
     pub section: Option<SectionPlane>,
 }
 
+/// 選択の範囲の並び（昇順で重ならない。`core::selection::SelectionSet::ranges`）を、描画の定数で
+/// 送る1つ（一番広い範囲。同じ広さなら前のもの）と、インスタンスの印で送る残りに分ける。
+/// 範囲が1つ以下なら残りは空で、選択が1個だった頃と同じ値になる。
+pub fn split_selection(ranges: &[Range<u32>]) -> (Option<Range<u32>>, Vec<Range<u32>>) {
+    let mut widest: Option<usize> = None;
+    for (index, range) in ranges.iter().enumerate() {
+        if range.is_empty() {
+            continue;
+        }
+        if widest.is_none_or(|best| range.len() > ranges[best].len()) {
+            widest = Some(index);
+        }
+    }
+    let others = ranges
+        .iter()
+        .enumerate()
+        .filter(|(index, range)| Some(*index) != widest && !range.is_empty())
+        .map(|(_, range)| range.clone())
+        .collect();
+    (widest.map(|index| ranges[index].clone()), others)
+}
+
 /// 描画の定数 `params` の z（断面の位置）と w（`SectionPlane::code`）。断面なしは必ず `[0, 0]`。
 /// 位置が有限でない平面も、何も切らないように `[0, 0]` にする（0 以外が残ると画素が消える）。
 pub fn section_params(section: Option<&SectionPlane>) -> [f32; 2] {

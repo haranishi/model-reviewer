@@ -33,16 +33,26 @@ fn sample_mask(p: vec2<i32>, size: vec2<i32>) -> f32 {
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(mask));
     let p = vec2<i32>(pos.xy);
-    if (sample_mask(p, size) < 0.5) {
+    // マスクは2段階。1 は基準の部品（選択が1個のときは、その部品）、0.5 はほかの選択。
+    let here = sample_mask(p, size);
+    if (here < 0.25) {
         discard;
     }
-    let dark_r = max(i32(outline.params.x), 1);
-    let outer_r = max(i32(outline.params.z), dark_r + 1);
+    // 基準は今の太さ、ほかの選択は半分。縁は「自分の段より低い所」との境目なので、基準とほかの
+    // 選択が重なっていても、基準の輪郭が切れない。
+    let primary = here > 0.75;
+    let edge = select(0.25, 0.75, primary);
+    var dark_r = max(i32(outline.params.x), 1);
+    var outer_r = max(i32(outline.params.z), dark_r + 1);
+    if (!primary) {
+        dark_r = max(dark_r / 2, 1);
+        outer_r = max(outer_r / 2, dark_r + 1);
+    }
     var nearest = 999.0;
     for (var dy = -outer_r; dy <= outer_r; dy = dy + 1) {
         for (var dx = -outer_r; dx <= outer_r; dx = dx + 1) {
             let d2 = dx * dx + dy * dy;
-            if (d2 <= outer_r * outer_r && sample_mask(p + vec2<i32>(dx, dy), size) < 0.5) {
+            if (d2 <= outer_r * outer_r && sample_mask(p + vec2<i32>(dx, dy), size) < edge) {
                 nearest = min(nearest, sqrt(f32(d2)));
             }
         }

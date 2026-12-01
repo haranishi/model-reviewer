@@ -7,6 +7,7 @@
 //! 選択かインスタンスが変わったときだけ計算し直す。
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::instances::InstanceList;
 use crate::pipelines::{Layouts, OutlineUniform, Pipelines};
@@ -17,31 +18,82 @@ use crate::upload::GpuGeometry;
 pub const OUTLINE_INNER_SRGB: [u8; 3] = [0xF4, 0xF7, 0xFB];
 pub const OUTLINE_OUTER_SRGB: [u8; 3] = [0x14, 0x16, 0x1C];
 
-/// 選択範囲ごとの描く範囲の控え。
+/// 輪郭のマスクに描く範囲。`dim` は選択の全部（低い値で描く）、`primary` は基準の部品（1 で
+/// 上書きする）。選択が1個のときは `dim` が空で、`primary` だけを描く（第1段階と同じ道）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskRanges<'a> {
+    pub dim: &'a [(u32, Range<u32>)],
+    pub primary: &'a [(u32, Range<u32>)],
+}
+
+impl MaskRanges<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.dim.is_empty() && self.primary.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SelectionKey {
+    selected: Range<u32>,
+    others: Arc<[Range<u32>]>,
+    primary: Option<Range<u32>>,
+    generation: u64,
+}
+
+/// 選択範囲ごとの描く範囲の控え。選択かインスタンスが変わったときだけ作り直す。
 #[derive(Default)]
 pub struct SelectionCache {
-    key: Option<(Range<u32>, u64)>,
-    ranges: Vec<(u32, Range<u32>)>,
+    key: Option<SelectionKey>,
+    dim: Vec<(u32, Range<u32>)>,
+    primary: Vec<(u32, Range<u32>)>,
 }
 
 impl SelectionCache {
+    /// `selected` は定数で送る範囲、`others` は残りの範囲、`primary` は基準の部品の範囲。
+    /// `others` が空で、`primary` が無いか `selected` と同じなら、選択が1個のときの道になる。
     pub fn ranges(
         &mut self,
         selected: &Range<u32>,
+        others: &Arc<[Range<u32>]>,
+        primary: Option<&Range<u32>>,
         generation: u64,
         list: &InstanceList,
-    ) -> &[(u32, Range<u32>)] {
-        let key = (selected.clone(), generation);
-        if self.key.as_ref() != Some(&key) {
-            self.ranges = list.selected_ranges(selected);
-            self.key = Some(key);
+    ) -> MaskRanges<'_> {
+        let same = self.key.as_ref().is_some_and(|key| {
+            key.generation == generation
+                && key.selected == *selected
+                && key.primary.as_ref() == primary
+                && (Arc::ptr_eq(&key.others, others) || key.others == *others)
+        });
+        if !same {
+            let single = others.is_empty() && primary.is_none_or(|range| range == selected);
+            if single {
+                self.dim.clear();
+                self.primary = list.selected_ranges(selected);
+            } else {
+                self.dim = list.selected_ranges(selected);
+                for range in others.iter() {
+                    self.dim.extend(list.selected_ranges(range));
+                }
+                self.primary = primary.map_or_else(Vec::new, |range| list.selected_ranges(range));
+            }
+            self.key = Some(SelectionKey {
+                selected: selected.clone(),
+                others: Arc::clone(others),
+                primary: primary.cloned(),
+                generation,
+            });
         }
-        &self.ranges
+        MaskRanges {
+            dim: &self.dim,
+            primary: &self.primary,
+        }
     }
 
     pub fn clear(&mut self) {
         self.key = None;
-        self.ranges.clear();
+        self.dim.clear();
+        self.primary.clear();
     }
 }
 
@@ -109,7 +161,8 @@ pub fn encode(
     frame_bind_group: &wgpu::BindGroup,
     geometry: &GpuGeometry,
     instance_buffer: &wgpu::Buffer,
-    ranges: &[(u32, Range<u32>)],
+    ranges: MaskRanges<'_>,
+    dim_pipeline: Option<&wgpu::RenderPipeline>,
 ) {
     if ranges.is_empty() {
         return;
@@ -131,10 +184,17 @@ pub fn encode(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&pipelines.mask);
         pass.set_bind_group(0, frame_bind_group, &[]);
         pass.set_vertex_buffer(1, instance_buffer.slice(..));
-        crate::draw_ranges(&mut pass, geometry, ranges);
+        // 先に選択の全部を低い値で描き、基準の部品を 1 で上書きする。
+        if let Some(dim) = dim_pipeline.filter(|_| !ranges.dim.is_empty()) {
+            pass.set_pipeline(dim);
+            crate::draw_ranges(&mut pass, geometry, ranges.dim);
+        }
+        if !ranges.primary.is_empty() {
+            pass.set_pipeline(&pipelines.mask);
+            crate::draw_ranges(&mut pass, geometry, ranges.primary);
+        }
     }
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("selection outline"),

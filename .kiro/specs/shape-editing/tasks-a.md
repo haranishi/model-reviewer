@@ -55,7 +55,8 @@
   - 追加する試験（単体）: `render/tests/plan.rs` に、範囲の並びから印を付ける位置が決まること、差だけを書くこと、1個のときの定数のバイト列が今と同じこと。GPU（`#[ignore]`）: `two_parts_get_outlines_and_the_primary_is_thicker`、`picked_parts_move_with_the_drag`、`single_selection_image_is_unchanged`、`flags_survive_instance_rebuild`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-render`、GPU のある環境で `cargo test -p model-reviewer-render --locked -- --include-ignored`
   - _Boundary: `render/src/{lib,instances,outline,pipelines,plan,display}.rs`、`render/src/shaders/`、`render/tests/`_ ／ _Depends: C0_ ／ _Requirements: 1.6, 3.4, 3.5, 3.9_
-- [ ] 2.2 D1 文書と履歴：まとめた構造変更（[design-a-data.md](design-a-data.md) の「履歴」「文書」）
+- [x] 2.2 D1 文書と履歴：まとめた構造変更（[design-a-data.md](design-a-data.md) の「履歴」「文書」）
+  - 済み（2026-12-01）: `core/tests/batch.rs` 8 件（乱数 200 通り）、`history.rs` に 6 件。付け替えは `world` に触れない形に変えた（理由は設計）。`Applied.batches` を足した（S1 の引き直しと、X3 の回数に使う）
   - `doc/batch.rs`（まとめた削除・挿入・付け替え）、`set_name`、`empty_piece`、`Edit` の4種と適用、表示の設定と注釈の並べ替え
   - 追加する試験（単体）: `core/tests/batch.rs`（1個ずつの結果と一致、取り消しでビット単位に戻る、断ると変わらない、種を固定した乱数 200 通り）。`core/tests/history.rs` に4種の前進・取り消し・やり直しと、途中で断られたときの巻き戻し
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core --test batch --test history`

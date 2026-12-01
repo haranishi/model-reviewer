@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use glam::{Affine3A, Quat, Vec3};
 
 use model_reviewer_core::camera::OrbitCamera;
-use model_reviewer_core::doc::{DocError, Document, DrawLook, NodeKey};
+use model_reviewer_core::doc::{Cut, DocError, Document, DrawLook, Moved, NodeKey, Place};
 use model_reviewer_core::history::{Edit, History, KeyedNote, Pushed, Step};
 use model_reviewer_core::math::Aabb;
 use model_reviewer_core::pick::Hit;
@@ -1282,4 +1282,215 @@ fn tables_never_shrink() {
         [ImageHash::of(b"first"), ImageHash::of(b"second"),]
     );
     assert_eq!(world.doc.held_image_bytes(), 11);
+}
+
+// ---- まとめた構造変更（`RemoveMany`・`InsertMany`・`MoveNodes`）と `Rename`
+
+fn moved_of(doc: &Document, key: NodeKey, after: Affine3A) -> Moved {
+    let id = doc.id_of(key).unwrap();
+    let node = doc.node(id).unwrap();
+    Moved {
+        key,
+        from_at: id.0,
+        from_parent: node.parent.and_then(|parent| doc.key(parent)),
+        before: node.local,
+        after,
+    }
+}
+
+/// 前進・取り消し・やり直し・取り消しを行い、前後の状態がビット単位で往復することを確かめる。
+/// 返すのは、進んだ後の状態。
+fn round_trip(world: &mut World, label: &'static str, edits: Vec<Edit>) -> String {
+    let before = world.snapshot();
+    world.execute(label, edits);
+    let after = world.snapshot();
+    assert_ne!(after, before);
+    world.undo();
+    assert_eq!(world.snapshot(), before);
+    world.redo();
+    assert_eq!(world.snapshot(), after);
+    world.undo();
+    assert_eq!(world.snapshot(), before);
+    world.redo();
+    after
+}
+
+#[test]
+fn remove_many_carries_visibility_and_notes() {
+    let mut world = World::new(family());
+    // 手（2）と首（6）に注釈、指（3）を非表示。腕（1）と首（6）と二本目の根（7）を消す。
+    let hand = world.add_note(2, "手");
+    let neck = world.add_note(6, "首");
+    let kept = world.add_note(4, "車輪");
+    world.execute(
+        "非表示",
+        vec![Edit::SetVisible {
+            key: NodeKey(3),
+            before: true,
+            after: false,
+        }],
+    );
+    let keys = [NodeKey(7), NodeKey(1), NodeKey(6)];
+    let request = Edit::remove_many_request(&world.doc, &keys).unwrap();
+    let before_rev = (world.history.doc_rev(), world.history.review_rev());
+    round_trip(&mut world, "削除", vec![request]);
+    assert_eq!(world.doc.node_count(), 3);
+    // 残った注釈は、ずれた番号へ付け替わる。消えた部品の注釈は一緒に消える。
+    let notes: Vec<(u64, u32)> = world
+        .review
+        .annotations
+        .iter()
+        .map(|note| (note.id, note.node.0))
+        .collect();
+    assert_eq!(notes, vec![(kept, 1)]);
+    assert_eq!(world.review.visibility.len(), 3);
+    assert!(world.history.doc_rev() > before_rev.0);
+    assert!(world.history.review_rev() > before_rev.1);
+    // 取り消すと、注釈の並びと表示の設定も戻る。
+    world.undo();
+    let ids: Vec<u64> = world.review.annotations.iter().map(|n| n.id).collect();
+    assert_eq!(ids, vec![hand, neck, kept]);
+    assert!(!world.review.visibility.own(NodeId(3)));
+    assert!(!world.review.visibility.effective(NodeId(3)));
+    assert!(world.review.visibility.effective(NodeId(2)));
+    assert!(Edit::remove_many_request(&world.doc, &[NodeKey(99)]).is_none());
+}
+
+#[test]
+fn insert_many_goes_forward_and_back() {
+    let mut world = World::new(family());
+    let (_, arm) = world.doc.duplicate_subtree(NodeKey(1)).unwrap();
+    let (_, wheel) = world.doc.duplicate_subtree(NodeKey(4)).unwrap();
+    let cuts = vec![
+        Cut {
+            at: 4,
+            parent: Some(NodeKey(0)),
+            piece: arm,
+        },
+        Cut {
+            at: 8,
+            parent: Some(NodeKey(0)),
+            piece: wheel,
+        },
+    ];
+    let edit = Edit::InsertMany { cuts };
+    let full = edit.bytes();
+    round_trip(&mut world, "複製", vec![edit]);
+    assert_eq!(world.doc.node_count(), 12);
+    assert_eq!(world.doc.name(NodeId(4)), "部品1 コピー");
+    assert_eq!(world.doc.name(NodeId(8)), "部品4 コピー");
+    assert_eq!(world.review.visibility.len(), 12);
+    // 適用済みの挿入は、根の1件だけを残す（中身は文書にある）。
+    assert!(world.history.bytes() < full);
+    // 次の取り消しで外れる部品を、適用の前に聞ける。
+    assert_eq!(world.history.next_removed_roots(true).len(), 2);
+}
+
+#[test]
+fn move_nodes_takes_visibility_and_notes_along() {
+    let mut world = World::new(family());
+    let note = world.add_note(2, "手");
+    world.execute(
+        "非表示",
+        vec![Edit::SetVisible {
+            key: NodeKey(5),
+            before: true,
+            after: false,
+        }],
+    );
+    // 手（2）と車輪（4）を、非表示の胴（5）の下へ。
+    let moved = vec![
+        moved_of(&world.doc, NodeKey(2), shift(0.5)),
+        moved_of(&world.doc, NodeKey(4), shift(0.75)),
+    ];
+    let to = Place {
+        parent: Some(NodeKey(5)),
+        next_sibling: None,
+    };
+    let edit = Edit::MoveNodes { to, moved };
+    assert!(edit.changes_document() && !edit.changes_review());
+    let review_rev = world.history.review_rev();
+    round_trip(&mut world, "親子の付け替え", vec![edit]);
+    assert_eq!(world.history.review_rev(), review_rev);
+    let hand = world.doc.id_of(NodeKey(2)).unwrap();
+    assert_eq!(hand, NodeId(5));
+    // 注釈は部品に付いて動き、自身の設定は「表示」のまま、実効の表示は親により非表示になる。
+    assert_eq!(world.review.annotations[0].id, note);
+    assert_eq!(world.review.annotations[0].node, hand);
+    assert!(world.review.visibility.own(hand));
+    assert!(!world.review.visibility.effective(hand));
+    world.undo();
+    assert_eq!(world.review.annotations[0].node, NodeId(2));
+    assert!(world.review.visibility.effective(NodeId(2)));
+    assert!(!world.review.visibility.own(NodeId(5)));
+}
+
+#[test]
+fn move_nodes_is_small_whatever_the_subtree() {
+    let mut world = World::new(family());
+    // 子を2つ持つ腕（1）と、子の無い車輪（4）。どちらも1件の大きさは同じ。
+    let arm = Edit::MoveNodes {
+        to: Place {
+            parent: None,
+            next_sibling: None,
+        },
+        moved: vec![moved_of(&world.doc, NodeKey(1), shift(1.0))],
+    };
+    let wheel = Edit::MoveNodes {
+        to: Place {
+            parent: None,
+            next_sibling: None,
+        },
+        moved: vec![moved_of(&world.doc, NodeKey(4), shift(1.0))],
+    };
+    assert_eq!(arm.bytes(), wheel.bytes());
+    assert_eq!(
+        arm.bytes(),
+        (std::mem::size_of::<Edit>() + std::mem::size_of::<Moved>()) as u64
+    );
+    round_trip(&mut world, "親子の付け替え", vec![arm]);
+    assert_eq!(world.doc.name(NodeId(4)), "部品7");
+    assert_eq!(world.doc.name(NodeId(5)), "部品1");
+}
+
+#[test]
+fn rename_goes_forward_and_back() {
+    let mut world = World::new(family());
+    let edit = Edit::Rename {
+        key: NodeKey(4),
+        before: Arc::from("部品4"),
+        after: Arc::from("前輪"),
+    };
+    assert!(edit.changes_document() && !edit.changes_review());
+    round_trip(&mut world, "名前の変更", vec![edit]);
+    assert_eq!(world.doc.name(NodeId(4)), "前輪");
+}
+
+#[test]
+fn a_refused_batch_rolls_back_the_edits_before_it() {
+    let mut world = World::new(family());
+    let before = world.snapshot();
+    let len = world.history.len();
+    let rename = Edit::Rename {
+        key: NodeKey(4),
+        before: Arc::from("部品4"),
+        after: Arc::from("前輪"),
+    };
+    let remove = Edit::remove_many_request(&world.doc, &[NodeKey(6), NodeKey(7)]).unwrap();
+    // 腕（1）を、自分の子（3）の下へは移せない。
+    let bad = Edit::MoveNodes {
+        to: Place {
+            parent: Some(NodeKey(3)),
+            next_sibling: None,
+        },
+        moved: vec![moved_of(&world.doc, NodeKey(1), shift(1.0))],
+    };
+    let result = world.history.execute(
+        Step::new("まとめて", vec![rename, remove, bad], None),
+        &mut world.doc,
+        &mut world.review,
+    );
+    assert_eq!(result.unwrap_err(), DocError::InvalidPlace);
+    assert_eq!(world.snapshot(), before);
+    assert_eq!(world.history.len(), len);
 }

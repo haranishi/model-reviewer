@@ -23,6 +23,10 @@ use crate::scene::{Draw, Model, NodeId, PrimId, Primitive, SceneRead};
 use crate::shapes::ShapeSpec;
 use crate::texture::{ImageHash, ImageId, ImageInfo, ImageSource, Mime, TexId, TexUse};
 
+mod batch;
+
+pub use batch::{Batch, Cut, GONE, Moved};
+
 /// 文書に保持する圧縮画像の合計の上限。
 pub const HELD_IMAGE_BYTE_LIMIT: u64 = 256 * 1024 * 1024;
 

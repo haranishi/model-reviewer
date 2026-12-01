@@ -97,6 +97,19 @@ impl ReviewState {
             });
     }
 
+    /// まとめた構造変更の後で、注釈の `node` を表（古い番号 → 新しい番号）で付け替える。消えた
+    /// 部品（`doc::GONE`）と表の外の番号の注釈は落とす（落とす前に取り出しておく）。
+    pub fn renumber(&mut self, new_of_old: &[u32]) {
+        self.annotations
+            .retain_mut(|note| match new_of_old.get(note.node.0 as usize) {
+                Some(&node) if node != crate::doc::GONE => {
+                    note.node = NodeId(node);
+                    true
+                }
+                _ => false,
+            });
+    }
+
     /// `range` の部品に付いた注釈を、並びの位置とともに取り出す（削除を1回分にまとめるため）。
     /// 位置は取り出す前の並びでの位置で、小さい順。その順に `insert_annotation_at` で戻すと元の並びになる。
     pub fn take_annotations_in(&mut self, range: Range<u32>) -> Vec<(usize, Annotation)> {

@@ -78,21 +78,29 @@ impl Circle {
     }
 }
 
-/// 同じ場所と一直線のしきい値（3点の広がりに対する比）。
+/// 一直線のしきい値（2辺の向きが作る角の正弦）。
 const DEGENERATE: f64 = 1.0e-6;
 
+/// 同じ場所のしきい値。座標の大きさに対する、単精度の刻みの数倍。
+const SAME_POINT: f64 = 4.0 * f32::EPSILON as f64;
+
+/// 2点が、座標の大きさに対して単精度で区別できないほど近いか。
+fn same_point(p: DVec3, q: DVec3) -> bool {
+    (p - q).length() <= SAME_POINT * p.abs().max_element().max(q.abs().max_element())
+}
+
 /// 3点が値を決められる並びかを確かめ、(a − b, c − b) を倍精度で返す。
+/// 辺の長さの比では判定しない（1 mm と 2 km の辺が作る直角も、値が決まる）。
 fn checked_arms(a: Vec3, b: Vec3, c: Vec3) -> Result<(DVec3, DVec3), MeasureError> {
     let (a, b, c) = (a.as_dvec3(), b.as_dvec3(), c.as_dvec3());
-    let (ab, cb, ac) = (a - b, c - b, a - c);
-    let longest = ab.length().max(cb.length()).max(ac.length());
-    let shortest = ab.length().min(cb.length()).min(ac.length());
+    let (ab, cb) = (a - b, c - b);
     // 有限でない入力は、値が決まらないものとして同じ場所に寄せる。
-    let finite = a.is_finite() && b.is_finite() && c.is_finite() && longest.is_finite();
-    if !finite || shortest <= longest * DEGENERATE {
+    let finite = a.is_finite() && b.is_finite() && c.is_finite();
+    if !finite || same_point(a, b) || same_point(c, b) || same_point(a, c) {
         return Err(MeasureError::SamePlace);
     }
-    if ab.cross(cb).length() <= longest * longest * DEGENERATE {
+    let sine = ab.normalize().cross(cb.normalize()).length();
+    if !sine.is_finite() || sine <= DEGENERATE {
         return Err(MeasureError::Collinear);
     }
     Ok((ab, cb))
@@ -525,6 +533,28 @@ mod tests {
             assert!(((p - center).length() - 2.5).abs() < 1.0e-5);
             assert!((p - center).dot(circle.normal).abs() < 1.0e-5);
         }
+    }
+
+    /// 辺の長さが大きく違っても、点が別の場所で、一直線でなければ値を出す。
+    #[test]
+    fn a_right_angle_between_a_short_and_a_long_arm_is_measured() {
+        let (a, b, c) = (
+            Vec3::new(0.001, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 2000.0),
+        );
+        let angle = angle_deg(a, b, c).unwrap();
+        assert!((angle - 90.0).abs() < 1.0e-4, "{angle}");
+        let circle = circle_through(a, b, c).unwrap();
+        assert!(
+            (circle.diameter - 2000.0).abs() < 1.0e-3,
+            "{}",
+            circle.diameter
+        );
+        // 座標の大きさに対して、単精度で区別できない2点は同じ場所。
+        let far = Vec3::new(1.0e6, 0.0, 0.0);
+        let beside = Vec3::new(1.0e6 + 0.0625, 0.0, 0.0);
+        assert_eq!(angle_deg(far, beside, c), Err(MeasureError::SamePlace));
     }
 
     #[test]

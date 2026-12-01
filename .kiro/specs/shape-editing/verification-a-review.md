@@ -27,6 +27,7 @@
 | 17 | 行列式を直した。殻の入れ子は直していない | `tiny_mirrored_part_faces_outward`（直す前は、倍率 1e-16 の鏡写しの箱の面が内を向いた） | STL の面の向きと、状態の体積の倍率を、倍精度の行列式で決める |
 | 28 | 2点を直した。計画からの照合は入れていない | `compare_needs_metrics_and_skipped_items_lose_old_values`（直す前の失敗は走らせていない。前の `compare` は項目が無いと何も出さずに成功を返した） | `measure compare` は、比べる項目が1つも無いと失敗にする。`measure plan` は、素材が無くて飛ばした項目を結果のファイルから外す（前回の値を今回の値として残さない） |
 | 29 | 直した | `negative_or_broken_wait_is_an_argument_error` | `--settle-secs` の負の数・有限でない数を、引数の誤り（終了コード 2）にする |
+| 23 | 直した | `a_right_angle_between_a_short_and_a_long_arm_is_measured`（直す前は「同じ場所」と答えた） | 角度と円で、「同じ場所」は座標の大きさに対する単精度の刻み（4 倍まで）で、「一直線」は向きをそろえた2辺の角の正弦（1e-6 以下）で決める。辺の長さの比は使わない |
 
 ## 直していないもの
 

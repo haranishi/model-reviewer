@@ -419,6 +419,11 @@ pub fn note_ja(note: &ExportNote) -> String {
         ExportNote::SkinnedNodesChanged { count } => {
             format!("スキンの付いた部品を {count} 個変更しました。仕様上、表示には使われません。")
         }
+        ExportNote::SkinnedCopies { count } => {
+            format!(
+                "スキンの付いた部品の写しが {count} 個あります。写しは元の骨で変形し、複製した骨にはつながりません。"
+            )
+        }
         ExportNote::MatrixWritten { count } => {
             format!("傾いた拡大を含む部品 {count} 個は行列（matrix）で書き出しました。")
         }

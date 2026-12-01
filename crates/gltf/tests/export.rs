@@ -465,7 +465,14 @@ fn duplicates_copy_the_template_json_and_share_its_mesh() {
     copy_joint.name = String::new();
     insert(&mut scene, slot, vec![copy_arm, copy_skinned, copy_joint]);
     let (built, written) = export(&base, &scene);
-    assert!(built.notes.is_empty(), "{:?}", built.notes);
+    // スキンの付いた部品は、親ごと複製して自分は動かしていなくても、写しであることを知らせる
+    // （写しは元の骨で変形する）。
+    assert_eq!(
+        built.notes,
+        vec![ExportNote::SkinnedCopies { count: 1 }],
+        "{:?}",
+        built.notes
+    );
     assert_eq!(&built.assigned[slot..slot + 3], &[8, 9, 10]);
     let json = json_of(&written);
     let before = json_of(&base);

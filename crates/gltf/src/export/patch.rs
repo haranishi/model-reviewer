@@ -43,6 +43,7 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
     let mut matrix_written = 0u32;
     let mut animated = 0u32;
     let mut skinned = 0u32;
+    let mut skinned_copies = 0u32;
 
     // ファイルにある部品：変えた所だけを書き換える。
     {
@@ -117,6 +118,7 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
             Some(template) => {
                 let template = template as usize;
                 let mut copy = base_node(&base.value, template)?.clone();
+                skinned_copies += u32::from(base.skinned[template]);
                 if base.skinned[template]
                     && !base.locals[template].is_some_and(|local| same_bits(local, node.local))
                 {
@@ -206,6 +208,11 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
     }
     if skinned > 0 {
         notes.push(ExportNote::SkinnedNodesChanged { count: skinned });
+    }
+    if skinned_copies > 0 {
+        notes.push(ExportNote::SkinnedCopies {
+            count: skinned_copies,
+        });
     }
     if matrix_written > 0 {
         notes.push(ExportNote::MatrixWritten {

@@ -163,6 +163,34 @@ fn merge_result(path: &Path, metrics: &BTreeMap<String, Vec<f64>>) -> Result<(),
     fs::write(path, text + "\n").map_err(|err| format!("{} に書けません: {err}", path.display()))
 }
 
+/// 今回測らなかった項目を、結果のファイルから外す。同じファイルを使い回したときに、前回の
+/// 値が今回の値として残らないようにする。ファイルが無ければ何もしない。
+fn forget_result(path: &Path, names: &[String]) -> Result<(), String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let mut root: Value = serde_json::from_str(&text)
+        .map_err(|err| format!("{} を読めません: {err}", path.display()))?;
+    let Some(table) = root.get_mut("metrics").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let before = table.len();
+    for name in names {
+        table.remove(name);
+    }
+    if table.len() == before {
+        return Ok(());
+    }
+    let text = serde_json::to_string_pretty(&root).map_err(|err| err.to_string())?;
+    fs::write(path, text + "\n").map_err(|err| format!("{} に書けません: {err}", path.display()))
+}
+
+/// `--settle-secs`。負の数や有限でない数は、引数の誤りにする。
+fn settle_of(args: &Args) -> Result<Duration, String> {
+    Duration::try_from_secs_f64(args.number("settle-secs", 3.0)?)
+        .map_err(|_| "--settle-secs は 0 以上の秒数です".to_owned())
+}
+
 fn read_medians(path: &Path) -> Result<BTreeMap<String, Option<f64>>, String> {
     let text = fs::read_to_string(path)
         .map_err(|err| format!("{} を読めません: {err}", path.display()))?;
@@ -303,7 +331,7 @@ fn launch(args: &Args) -> Result<(), String> {
     let name = args.one("name")?;
     let result = PathBuf::from(args.one("result")?);
     let runs = args.number("runs", 5.0)? as usize;
-    let settle = Duration::from_secs_f64(args.number("settle-secs", 3.0)?);
+    let settle = settle_of(args)?;
     let scripts = PathBuf::from(args.opt("scripts").unwrap_or("crates/app/e2e"));
     let template = fs::read_to_string(scripts.join(format!("measure-{kind}.json")))
         .map_err(|err| format!("measure-{kind}.json を読めません: {err}"))?;
@@ -541,6 +569,14 @@ fn plan(args: &Args) -> Result<(), String> {
         if let Some(model) = entry.get("model").and_then(Value::as_str) {
             if !Path::new(model).exists() {
                 println!("{name}: 素材 {model} が無いので未測定");
+                let kind = text_of(&entry, "kind")?;
+                forget_result(
+                    Path::new(args.one("result")?),
+                    &[
+                        format!("launch_s.{kind}.{name}"),
+                        format!("footprint_mib.{kind}.{name}"),
+                    ],
+                )?;
                 continue;
             }
             one.flags.insert("model".to_owned(), vec![model.to_owned()]);
@@ -560,6 +596,12 @@ fn plan(args: &Args) -> Result<(), String> {
             .find(|path| !Path::new(path).exists())
         {
             println!("{name}: 素材 {missing} が無いので未測定");
+            let stale: Vec<String> = entry
+                .get("picks")
+                .and_then(Value::as_object)
+                .map(|picks| picks.keys().cloned().collect())
+                .unwrap_or_default();
+            forget_result(Path::new(args.one("result")?), &stale)?;
             continue;
         }
         let work = PathBuf::from(args.one("work")?).join(&name);
@@ -654,6 +696,10 @@ fn compare(args: &Args) -> Result<bool, String> {
         .collect();
     names.sort();
     names.dedup();
+    // 比べる項目が1つも無いのは、測定が動いていないときである。成功にしない。
+    if names.is_empty() {
+        return Err("比べる項目が1つもありません（結果のファイルに測定値がありません）".to_owned());
+    }
     let mut ok = true;
     for name in names {
         let b = base.get(name).copied().flatten();
@@ -742,6 +788,46 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negative_or_broken_wait_is_an_argument_error() {
+        let args =
+            |value: &str| parse_args(&["--settle-secs".to_owned(), value.to_owned()]).unwrap();
+        for bad in ["-1", "nan", "inf", "1e400"] {
+            assert!(settle_of(&args(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(settle_of(&args("0.5")), Ok(Duration::from_millis(500)));
+        assert_eq!(
+            settle_of(&parse_args(&[]).unwrap()),
+            Ok(Duration::from_secs(3))
+        );
+    }
+
+    #[test]
+    fn compare_needs_metrics_and_skipped_items_lose_old_values() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/measure-empty");
+        fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty.json");
+        fs::write(&empty, "{\"metrics\":{}}\n").unwrap();
+        let path = empty.to_str().unwrap().to_owned();
+        // 測った値が1つも無い比較は、成功にしない。
+        assert!(compare(&parse_args(&[path.clone(), path]).unwrap()).is_err());
+
+        // 今回飛ばした項目に、前回の値を残さない。
+        let result = dir.join("result.json");
+        let _ = fs::remove_file(&result);
+        let mut metrics = BTreeMap::new();
+        metrics.insert("launch_s.open.heavy".to_owned(), vec![1.0; 5]);
+        metrics.insert("launch_s.open.sample".to_owned(), vec![0.3; 5]);
+        merge_result(&result, &metrics).unwrap();
+        forget_result(&result, &["launch_s.open.heavy".to_owned()]).unwrap();
+        let medians = read_medians(&result).unwrap();
+        assert!(!medians.contains_key("launch_s.open.heavy"));
+        assert_eq!(medians["launch_s.open.sample"], Some(0.3));
+        // 結果のファイルがまだ無いときは、何もしない。
+        forget_result(&dir.join("none.json"), &["x".to_owned()]).unwrap();
+        assert!(!dir.join("none.json").exists());
+    }
 
     #[test]
     fn ready_signal_needs_the_whole_state_file() {

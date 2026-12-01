@@ -11,8 +11,11 @@
 | 19 | 直した | `duplicate_copies_every_root_once`（やり直しの後の選択） | 根が2つ以上の複製は、やり直しの後も写しの全部を選ぶ |
 | 13 | 直した | `rotated_parts_meet_the_floor_and_the_base_at_their_vertices`（直す前は下の端が 0.119 浮いた） | そろえる・床に置くの外形を、回した箱でなく頂点から求める（`Document::subtree_exact_bounds`） |
 | 20 | 直した | `escape_cancels_a_row_drag_and_keeps_the_selection`、`the_gap_between_rows_belongs_to_a_row_and_dropping_inside_itself_gives_the_reason` | 運ぶものを掴んだときに決め、Esc と選択の変化でやめる。行のすき間は近い行に入れる。自分の中へ落とすと理由を出す |
+| 3 | 直した | `files_that_appear_or_change_after_the_choice_are_kept`、`cancelling_during_the_last_check_keeps_the_destination`、GLB は `a_file_that_appears_after_the_choice_is_kept` | 選んだときに無かった保存先は、在るファイルを置き換えない方法で確定する。在った保存先は、選んだときの版のままなら置き換える。最後の確かめの後にも「やめる」を聞く |
 
 ## 分かれ道で決めたこと（後で変えられる）
 
 - 1: GLB の書き出しは、今までどおり作業の対象（自分で書き出した GLB）へ書き直せる。レビューのファイルだけを新しく断る。
+- 3: GLB の書き出しにも同じ確定を入れた。レビューの保存は今までどおり（小さなファイルで、書く時間が短い）。ハードリンクを作れない保存先では、確かめと付け替えの間にわずかな隙が残る。
+- 20: 掴んだ行そのものへ戻して離したときは、理由を出さない（やめる操作として扱う）。
 - 2: 自動操作の画像（`screenshot`）にも同じ確かめを入れた。画像は一時ファイルを経由しない（保存の関数が拡張子で形式を決めるため）。

@@ -641,3 +641,88 @@ fn panel_opens_from_the_command_and_remembers_unit_and_up() {
     empty.apply(Command::OpenExportPanel);
     assert!(!empty.export_panel);
 }
+
+/// 保存先を選んだ後で、保存先にほかの誰かがファイルを作った・書き換えたときは、上書きしない。
+#[test]
+fn files_that_appear_or_change_after_the_choice_are_kept() {
+    let dir = scratch("late");
+    let (mut session, _) = open_sample(&dir);
+    let out = dir.join("part.stl");
+    let late = out.clone();
+    session.set_export_hooks(ExportHooks {
+        before_write: Some(Arc::new(move || {
+            std::fs::write(&late, b"someone else").unwrap();
+        })),
+        ..ExportHooks::default()
+    });
+    // 選んだときは無かった名前。
+    export(&mut session, &out, MM_Z);
+    assert!(session.export_copy.is_none());
+    let reason = session.export_copy_error.clone().unwrap();
+    assert!(reason.contains("選んだ後で"), "{reason}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"someone else");
+    assert!(!has_tmp_files(&dir));
+
+    // 選んだときに在ったファイル（上書きを承認した版）が、書いている間に書き換えられた。
+    std::fs::write(&out, b"approved").unwrap();
+    let late = out.clone();
+    session.set_export_hooks(ExportHooks {
+        before_write: Some(Arc::new(move || {
+            thread::sleep(Duration::from_millis(20));
+            std::fs::write(&late, b"newer than approved").unwrap();
+        })),
+        ..ExportHooks::default()
+    });
+    export(&mut session, &out, MM_Z);
+    assert!(session.export_copy.is_none());
+    let reason = session.export_copy_error.clone().unwrap();
+    assert!(reason.contains("選んだ後で"), "{reason}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"newer than approved");
+    assert!(!has_tmp_files(&dir));
+
+    // 何も起きなければ、新しい名前へも、在るファイルへも書ける。
+    session.set_export_hooks(ExportHooks::default());
+    export(&mut session, &out, MM_Z);
+    assert!(session.export_copy.is_some());
+    export(&mut session, &dir.join("fresh.stl"), MM_Z);
+    assert!(session.export_copy.is_some());
+    assert!(!has_tmp_files(&dir));
+}
+
+/// 置き換える直前の確かめの間に「やめる」を押しても、置き換えない。
+#[test]
+fn cancelling_during_the_last_check_keeps_the_destination() {
+    let dir = scratch("cancel-late");
+    let (mut session, _) = open_sample(&dir);
+    let (entered, release) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (seen, gate) = (Arc::clone(&entered), Arc::clone(&release));
+    session.set_export_hooks(ExportHooks {
+        before_verify: Some(Arc::new(move || {
+            seen.store(true, Ordering::Release);
+            while !gate.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        })),
+        ..ExportHooks::default()
+    });
+    let out = dir.join("kept.stl");
+    std::fs::write(&out, b"keep me").unwrap();
+    session.apply(Command::ExportStl {
+        path: out.clone(),
+        choice: MM_Z,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !entered.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    session.apply(Command::CancelExport);
+    release.store(true, Ordering::Release);
+    pump_export(&mut session);
+    assert_eq!(session.status_text, CANCELLED);
+    assert_eq!(std::fs::read(&out).unwrap(), b"keep me");
+    assert!(!has_tmp_files(&dir));
+}

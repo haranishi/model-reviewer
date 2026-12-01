@@ -335,6 +335,38 @@ fn protect_swapped_destination() {
     assert!(!has_tmp_files(&dir));
 }
 
+/// 保存先を選んだ後でほかの誰かが作ったファイルは、上書きしない（STL と同じ決まり）。
+#[test]
+fn a_file_that_appears_after_the_choice_is_kept() {
+    let dir = scratch("late-file");
+    let (mut session, _) = open_glb(&dir, "sample.glb", &sample_glb());
+    let target = dir.join("target.glb");
+    let late = target.clone();
+    session.set_export_hooks(ExportHooks {
+        before_verify: Some(Arc::new(move || {
+            std::fs::write(&late, b"someone else").unwrap()
+        })),
+        ..Default::default()
+    });
+    session.apply(Command::ExportGlb(target.clone()));
+    pump_export(&mut session);
+    assert!(
+        session
+            .export_error()
+            .is_some_and(|s| s.contains("選んだ後で")),
+        "{:?}",
+        session.export_error()
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"someone else");
+    assert!(!has_tmp_files(&dir));
+    // もう一度選べば（在るファイルの上書きを承認すれば）書ける。
+    session.set_export_hooks(ExportHooks::default());
+    session.apply(Command::ExportGlb(target.clone()));
+    pump_export(&mut session);
+    assert!(session.export_error().is_none());
+    assert_ne!(std::fs::read(&target).unwrap(), b"someone else");
+}
+
 #[test]
 fn protect_replaced_output() {
     let dir = scratch("replaced-output");

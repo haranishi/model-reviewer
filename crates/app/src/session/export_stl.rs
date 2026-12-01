@@ -152,6 +152,7 @@ pub(super) fn export_stl(session: &mut Session, path: PathBuf, choice: StlChoice
         return;
     };
     let request = StlRequest {
+        approved: crate::exporter::Approved::read(&path),
         target: path,
         forbidden: session.opened_files.clone(),
         working: session.working_files(),

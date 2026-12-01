@@ -33,6 +33,7 @@ use crate::metrics;
 
 pub(crate) mod protection;
 pub mod stl;
+pub use protection::Approved;
 use protection::{FileHistory, FileStamp};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -50,6 +51,8 @@ pub struct ExportRequest {
     pub forbidden: Vec<PathBuf>,
     /// この作業で読み込んだ・保存したレビュー JSON。書き出し先にできない。
     pub reviews: Vec<PathBuf>,
+    /// 保存先を選んだときの、保存先の様子。
+    pub approved: Approved,
     /// 土台の種類。STL なら、読み直した STL から最小の GLB を合成して土台にする。
     pub base_kind: ExportBase,
 }
@@ -147,6 +150,8 @@ pub enum ExportFailure {
     /// 保存先が、作業中のファイル（書き出した GLB かレビュー）。STL の書き出しが使う。
     SameAsWorking,
     SameContentsAsOpened,
+    /// 保存先を選んだ後で、保存先にファイルができた・書き換えられた・無くなった。
+    DestinationChanged,
     Export(ExportError),
     Io(String),
 }
@@ -170,6 +175,10 @@ impl ExportFailure {
                     .to_owned()
             }
             Self::SameContentsAsOpened => "保存先の内容が、この起動で開いたモデルまたは貼った画像と一致します。別の名前を選んでください。".to_owned(),
+            Self::DestinationChanged => {
+                "保存先のファイルが、選んだ後で作られたか書き換えられました。上書きしていません。もう一度書き出してください。"
+                    .to_owned()
+            }
             Self::Export(error) => error.message_ja(),
             Self::Io(detail) => format!("書き出せませんでした: {detail}"),
         }
@@ -409,12 +418,7 @@ fn run_export(
         &destination,
         history,
     )?;
-    temp.replace(&destination).map_err(|err| {
-        ExportFailure::Io(format!(
-            "保存先へ置き換えられませんでした（{}）",
-            loader::io_error_ja(&err)
-        ))
-    })?;
+    temp.commit(&destination, &request.approved)?;
     let verify_time = started.elapsed();
     sample_peak(&mut peak_mem);
 
@@ -517,6 +521,45 @@ impl TempFile {
         fs::rename(&self.path, destination)?;
         self.armed = false;
         Ok(())
+    }
+
+    /// 書き出しの確定。保存先を選んだときに無かったなら、在るファイルを置き換えない方法で
+    /// 名前を付ける。在ったなら、そのときの版のままであることを確かめてから置き換える。
+    pub(crate) fn commit(
+        mut self,
+        destination: &Path,
+        approved: &Approved,
+    ) -> Result<(), ExportFailure> {
+        let failed = |err: io::Error| {
+            ExportFailure::Io(format!(
+                "保存先へ置き換えられませんでした（{}）",
+                loader::io_error_ja(&err)
+            ))
+        };
+        if let Some(stamp) = approved.stamp() {
+            if FileStamp::read(destination).as_ref() != Some(stamp) {
+                return Err(ExportFailure::DestinationChanged);
+            }
+            fs::rename(&self.path, destination).map_err(failed)?;
+            self.armed = false;
+            return Ok(());
+        }
+        match fs::hard_link(&self.path, destination) {
+            // 同じ中身に名前が2つ付いた。一時ファイルの名前は `Drop` が消す。
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                Err(ExportFailure::DestinationChanged)
+            }
+            // リンクを作れない保存先（FAT など）。無いことを確かめてから付け替える。
+            Err(_) => {
+                if fs::symlink_metadata(destination).is_ok() {
+                    return Err(ExportFailure::DestinationChanged);
+                }
+                fs::rename(&self.path, destination).map_err(failed)?;
+                self.armed = false;
+                Ok(())
+            }
+        }
     }
 }
 

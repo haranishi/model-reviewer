@@ -67,6 +67,23 @@ impl FileHistory {
     }
 }
 
+/// 保存先を選んだときの、保存先の様子（無かったか、在ったならどの版か）。書き終えて名前を
+/// 付け替えるときに、同じ様子のままであることを確かめる。選んだ後にほかの誰かが作った・
+/// 書き換えたファイルを、上書きしないためである。既定は「無かった」。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Approved(Option<FileStamp>);
+
+impl Approved {
+    /// いまの保存先を見る。
+    pub fn read(target: &Path) -> Self {
+        Self(FileStamp::read(target))
+    }
+
+    pub(crate) fn stamp(&self) -> Option<&FileStamp> {
+        self.0.as_ref()
+    }
+}
+
 /// 出力の名前が外部で別のファイルに再利用されても、同じ出力と誤認しない。
 /// 書き出し後にハンドルを持ち続けると、削除した領域の解放や次の置き換えを妨げる。
 #[derive(Clone, Debug, PartialEq, Eq)]

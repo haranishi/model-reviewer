@@ -192,6 +192,7 @@ pub(super) fn export_glb(session: &mut Session, path: PathBuf) {
     let request = ExportRequest {
         base_path,
         base_identity,
+        approved: exporter::Approved::read(&path),
         target: path,
         scene: export_scene(doc),
         forbidden: session.opened_files.clone(),

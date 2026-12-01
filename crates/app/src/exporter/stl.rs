@@ -43,6 +43,8 @@ pub struct StlRequest {
     pub forbidden: Vec<PathBuf>,
     /// 作業中のファイル（書き出した GLB を含む作業の対象と、レビュー）。書き出し先にできない。
     pub working: Vec<PathBuf>,
+    /// 保存先を選んだときの、保存先の様子。
+    pub approved: super::Approved,
     /// 開いたモデルの形状と、足した形状（番号は、開いたモデルの分の後ろに続く）。
     pub base: Arc<Model>,
     pub added: Vec<Arc<Primitive>>,
@@ -304,9 +306,13 @@ fn run(
     if cancel.load(Ordering::Relaxed) {
         return Err(End::Cancelled);
     }
+    call_hook(&hooks.before_verify);
     check()?;
-    temp.replace(&destination)
-        .map_err(|err| io_failure("保存先へ置き換えられませんでした", &err))?;
+    // 確かめは保存先の中身を読むので長くかかることがある。その間の「やめる」も聞く。
+    if cancel.load(Ordering::Relaxed) {
+        return Err(End::Cancelled);
+    }
+    temp.commit(&destination, &request.approved)?;
     sample(&mut peak_mem);
     Ok(StlDone {
         path: destination,

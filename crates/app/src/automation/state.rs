@@ -54,6 +54,7 @@ pub(in crate::automation) fn state_value(session: &Session) -> Value {
                 json!({
                     "name": node.name.as_ref(),
                     "local": affine_json(&node.local),
+                    "parent": node.parent.map(|parent| parent.0),
                 })
             })
             .collect::<Vec<_>>()
@@ -84,7 +85,9 @@ pub(in crate::automation) fn state_value(session: &Session) -> Value {
         "unsaved": session.has_unsaved(),
         "doc_unsaved": session.doc_unsaved(),
         "review_unsaved": session.review_unsaved(),
+        // `selection` は基準の部品（選択が1個なら、その部品）。`selected` は選んだ部品の全部（昇順）。
         "selection": session.selection.map(|id| id.0),
+        "selected": session.picked_sorted().iter().map(|id| id.0).collect::<Vec<_>>(),
         "selection_color": selection_color_json(session),
         "selection_texture": selection_texture_json(session),
         "hidden": hidden.unwrap_or_default(),
@@ -255,6 +258,7 @@ fn dims_json(view: &crate::session::DimsView) -> Value {
             }
         });
     json!({
+        "count": view.count,
         "extent": view.extent.map(|e| [f64::from(e[0]), f64::from(e[1]), f64::from(e[2])]),
         "editable": view.shape.is_some_and(|shape| shape.dims.is_some() && shape.blocked.is_none()),
         "dims": dims,

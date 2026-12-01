@@ -63,7 +63,7 @@ pub fn commit(session: &mut Session, text: String) {
     session.draft = None;
     session.draft_pending = false;
     session.selected_annotation = Some(id);
-    session.selection = Some(draft.node);
+    super::parts::set_single(session, Some(draft.node));
     session.status_text.clear();
     session.scene_dirty.selection = true;
     if let Some(note) = note {
@@ -157,11 +157,14 @@ pub fn select_annotation(session: &mut Session, id: Option<u64>) {
     let Some(node) = node else {
         return;
     };
-    if session.selected_annotation == Some(id) && session.selection == Some(node) {
+    if session.selected_annotation == Some(id)
+        && session.selection == Some(node)
+        && session.picked.len() <= 1
+    {
         return;
     }
     session.selected_annotation = Some(id);
-    session.selection = Some(node);
+    super::parts::set_single(session, Some(node));
     session.scene_dirty.selection = true;
 }
 

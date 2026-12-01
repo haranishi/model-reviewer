@@ -486,6 +486,7 @@ fn step_history(session: &mut Session, back: bool) {
         }
     }
     let started = Instant::now();
+    let before = Before::of(session);
     let (Some(doc), Some(review)) = (session.doc.as_mut(), session.review.as_mut()) else {
         return;
     };
@@ -510,7 +511,7 @@ fn step_history(session: &mut Session, back: bool) {
         return;
     };
     let label = applied.label;
-    after_applied(session, &applied, true);
+    after_applied(session, &applied, true, before);
     session.metrics.undo_redo = Some(started.elapsed());
     session.status_text = if back {
         format!("戻しました: {label}")
@@ -521,12 +522,13 @@ fn step_history(session: &mut Session, back: bool) {
 
 /// 1回分を文書とレビューに適用してから履歴に積む。断られたら `None`（何も変わらない）。
 pub(super) fn execute(session: &mut Session, step: Step) -> Option<Applied> {
+    let before = Before::of(session);
     let (Some(doc), Some(review)) = (session.doc.as_mut(), session.review.as_mut()) else {
         return None;
     };
     match session.history.execute(step, doc, review) {
         Ok((applied, pushed)) => {
-            after_applied(session, &applied, false);
+            after_applied(session, &applied, false, before);
             note_pushed(session, pushed);
             Some(applied)
         }
@@ -552,38 +554,74 @@ fn note_pushed(session: &mut Session, pushed: Pushed) {
     }
 }
 
-/// 適用の後始末。番号の付け替え、選択、GPUの更新の種類、未保存の印。
-fn after_applied(session: &mut Session, applied: &Applied, from_history: bool) {
-    let selection_before = session.selection;
-    let draft_before = session.draft.as_ref().map(|draft| draft.node);
-    for remap in &applied.remaps {
-        session.selection = session.selection.and_then(|id| remap.map(id));
-        if let Some(draft) = session.draft.as_mut() {
-            match remap.map(draft.node) {
-                Some(node) => draft.node = node,
-                None => {
-                    session.draft = None;
-                    session.draft_pending = false;
-                }
-            }
+/// 適用の前に控える鍵。部品の表の構造が変わると番号がずれるので、選択と下書きは番号ではなく
+/// 鍵から引き直す（まとめた構造変更は、番号のずれを `Applied.remaps` に入れない）。
+pub(super) struct Before {
+    /// 選んだ順の鍵。
+    picked: Vec<NodeKey>,
+    primary: Option<NodeKey>,
+    draft: Option<NodeKey>,
+}
+
+impl Before {
+    pub(super) fn of(session: &Session) -> Self {
+        let Some(doc) = session.doc.as_ref() else {
+            return Self {
+                picked: Vec::new(),
+                primary: None,
+                draft: None,
+            };
+        };
+        Self {
+            picked: session.picked.keys(doc),
+            primary: session.selection.and_then(|id| doc.key(id)),
+            draft: session.draft.as_ref().and_then(|draft| doc.key(draft.node)),
         }
     }
-    if !applied.remaps.is_empty() && session.transform.take().is_some() {
-        // 構造が変わったら、変形の途中（古い番号の範囲）は続けられない。
-        session.scene_dirty.drag = true;
+}
+
+/// 適用の後始末。番号の付け替え、選択、GPUの更新の種類、未保存の印。
+fn after_applied(session: &mut Session, applied: &Applied, from_history: bool, before: Before) {
+    let selection_before = session.selection;
+    let draft_before = session.draft.as_ref().map(|draft| draft.node);
+    if applied.structure {
+        // 選択と下書きを、適用の前に控えた鍵から引き直す。消えた部品は落ちる。
+        let node = before
+            .draft
+            .and_then(|key| session.doc.as_ref().and_then(|doc| doc.id_of(key)));
+        match (session.draft.as_mut(), node) {
+            (Some(draft), Some(node)) => draft.node = node,
+            (Some(_), None) => {
+                session.draft = None;
+                session.draft_pending = false;
+            }
+            (None, _) => {}
+        }
+        super::parts::select_keys(session, &before.picked, before.primary);
+        if session.transform.take().is_some() {
+            // 構造が変わったら、変形の途中（古い番号の範囲）は続けられない。
+            session.scene_dirty.drag = true;
+        }
     }
-    let count = session.doc.as_ref().map_or(0, |doc| doc.node_count());
-    if session.selection.is_some_and(|id| id.0 as usize >= count) {
-        session.selection = None;
+    if from_history {
+        let doc = session.doc.as_ref();
+        if !applied.selection.is_empty() {
+            // 複数を選んで行った操作。選んでいた並びへ戻す。
+            let keys = applied.selection.clone();
+            super::parts::select_keys(session, &keys, applied.select);
+            if session.selection != selection_before {
+                session.selected_annotation = None;
+            }
+        } else if let Some(key) = applied.select
+            && let Some(id) = doc.and_then(|doc| doc.id_of(key))
+            && (session.selection != Some(id) || session.picked.len() > 1)
+        {
+            super::parts::set_single(session, Some(id));
+            session.selected_annotation = None;
+        }
     }
-    if from_history
-        && let Some(key) = applied.select
-        && let Some(id) = session.doc.as_ref().and_then(|doc| doc.id_of(key))
-        && session.selection != Some(id)
-    {
-        session.selection = Some(id);
-        session.selected_annotation = None;
-    }
+    // 文書を書き換えたので、描画へ渡す選択の範囲を作り直す（部分木の大きさが変わりうる）。
+    super::parts::refresh_ranges(session);
     // 選択中の注釈が消えた、または選択と別の部品を指すなら外す。
     if let Some(id) = session.selected_annotation {
         let node = session.review.as_ref().and_then(|review| {
@@ -779,9 +817,8 @@ fn select_key(session: &mut Session, key: NodeKey) {
     let Some(id) = session.doc.as_ref().and_then(|doc| doc.id_of(key)) else {
         return;
     };
-    if session.selection != Some(id) {
-        session.selection = Some(id);
+    if session.selection != Some(id) || session.picked.len() > 1 {
+        super::parts::set_single(session, Some(id));
         session.selected_annotation = None;
-        session.scene_dirty.selection = true;
     }
 }

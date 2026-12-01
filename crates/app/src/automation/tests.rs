@@ -313,6 +313,37 @@ fn color_and_desk_scripts_parse() {
     fs::remove_dir_all(out).unwrap();
 }
 
+/// 状態は、基準の部品（`selection`）と、選んだ部品の全部（`selected`）と、部品ごとの親を出す。
+#[test]
+fn dump_state_has_selected() {
+    use super::state::state_value;
+    use crate::command::Command;
+    use model_reviewer_core::review::ReviewState;
+    use model_reviewer_core::scene::NodeId;
+    let mut session = Session::default();
+    assert_eq!(state_value(&session)["selected"], json!([]));
+    let model = model_reviewer_gltf::load_glb(&model_reviewer_testdata::sample_glb()).unwrap();
+    session.review = Some(ReviewState::new(&model));
+    session.set_model(std::sync::Arc::new(model));
+    session.apply(Command::Select(Some(NodeId(9))));
+    let single = state_value(&session);
+    // 1個のときの `selection` は今までどおり。`selected` はその1個。
+    assert_eq!(single["selection"], 9);
+    assert_eq!(single["selected"], json!([9]));
+    assert_eq!(single["selection_dims"]["count"], 1);
+    assert_eq!(single["nodes"][0]["parent"], json!(null));
+    assert_eq!(single["nodes"][3]["parent"], 2);
+    assert_eq!(single["nodes"][10]["parent"], 9);
+    session.apply(Command::SelectToggle(NodeId(3)));
+    session.apply(Command::SelectToggle(NodeId(11)));
+    let many = state_value(&session);
+    // 基準は最後に選んだ部品。`selected` は昇順。
+    assert_eq!(many["selection"], 11);
+    assert_eq!(many["selected"], json!([3, 9, 11]));
+    assert_eq!(many["selection_dims"]["count"], 3);
+    assert!(many["selection_dims"]["dims"].is_null());
+}
+
 #[test]
 fn selection_color_keeps_the_number_and_samples_eight_linear_colors() {
     use super::state::state_value;

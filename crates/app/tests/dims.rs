@@ -51,6 +51,7 @@ fn cube_view(units: Units) -> DimsView {
         }),
         units,
         doc_rev: 1,
+        count: 1,
     }
 }
 
@@ -61,6 +62,7 @@ fn loaded_view() -> DimsView {
         shape: None,
         units: Units::default(),
         doc_rev: 3,
+        count: 1,
     }
 }
 
@@ -352,6 +354,7 @@ fn cylinder_has_diameter_and_height_fields() {
         }),
         units: Units::default(),
         doc_rev: 2,
+        count: 1,
     });
     harness.step();
     let names: Vec<String> = registered(&harness).into_iter().map(|(n, _)| n).collect();

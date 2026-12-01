@@ -17,6 +17,7 @@ use model_reviewer_core::review::ReviewState;
 use model_reviewer_core::review_file::ReviewFile;
 use model_reviewer_core::scene::{Model, NodeId, SceneRead};
 use model_reviewer_core::section::{Axis, SectionPlane};
+use model_reviewer_core::selection::SelectionSet;
 use model_reviewer_core::snap::{SnapSettings, SnapTarget};
 use model_reviewer_core::units::{UnitLabel, Units, UpAxis};
 use model_reviewer_render::DisplayMode;
@@ -127,7 +128,15 @@ pub struct Session {
     pub(crate) texture_options: loader::TextureOptions,
     /// 装置が線の表示（`POLYGON_MODE_LINE`）を持つか。GPUが無いときは偽。
     pub lines_supported: bool,
+    /// 基準の部品（最後に選んだ部品）。選択が1個なら、その部品。書き換えは `parts::set_selection`
+    /// だけが行う（試験が直に書いた値は、次の `apply` と画面の更新で集合へ写す）。
     pub selection: Option<NodeId>,
+    /// 選んだ部品の集合。`selection` はその基準の部品。
+    picked: SelectionSet,
+    /// 選択を替えるたびに進める版。色・画像・外形の控えの鍵に使う。
+    selection_rev: u64,
+    /// 描画へ渡す選択の範囲。選択か部品の表が変わったときだけ作る（毎フレーム作らない）。
+    selection_ranges: parts::SelectionRanges,
     color_cache: Cell<Option<ColorView>>,
     /// 2点の計測。保存せず、履歴にも未保存の印にも入れない。部品を消すと消える。
     pub measurement: Measurement,
@@ -257,6 +266,9 @@ impl Default for Session {
             texture_options: loader::TextureOptions::default(),
             lines_supported: false,
             selection: None,
+            picked: SelectionSet::default(),
+            selection_rev: 0,
+            selection_ranges: parts::SelectionRanges::default(),
             color_cache: Cell::new(None),
             measurement: Measurement::default(),
             units: Units::default(),
@@ -372,6 +384,7 @@ struct StagedPick {
 
 impl Session {
     pub fn apply(&mut self, cmd: Command) {
+        parts::adopt_direct_selection(self);
         let tool = self.tool;
         let doc_rev = self.history.doc_rev();
         let camera = self.camera;
@@ -411,6 +424,73 @@ impl Session {
         {
             snap::set_preview(self, None);
         }
+        // 選択を替える口は `parts::set_selection` の1つ。直に書いた所が残っていれば、ここで落ちる。
+        debug_assert_eq!(
+            self.picked.primary(),
+            self.selection,
+            "選択の集合と基準の部品が食い違っている"
+        );
+    }
+
+    /// 選んだ部品の集合。`selection` へ直に書かれて食い違っている間（試験）は、基準1個として読む。
+    pub fn picked_sorted(&self) -> &[NodeId] {
+        if self.picked.primary() == self.selection {
+            self.picked.sorted()
+        } else {
+            self.selection.as_slice()
+        }
+    }
+
+    /// 選ばれているか（行の強調）。
+    pub fn is_picked(&self, id: NodeId) -> bool {
+        self.picked_sorted().binary_search(&id).is_ok()
+    }
+
+    /// 選んだ部品の数。
+    pub fn picked_count(&self) -> usize {
+        self.picked_sorted().len()
+    }
+
+    /// 選んだ部品のうち、祖先が選ばれていないもの（番号の昇順）。操作はこの「根」に当てる。
+    pub fn selection_roots(&self) -> Vec<NodeId> {
+        let Some(doc) = self.doc.as_ref() else {
+            return Vec::new();
+        };
+        if self.picked.primary() == self.selection {
+            self.picked.roots(doc)
+        } else {
+            let mut single = SelectionSet::default();
+            single.set_single(self.selection);
+            single.roots(doc)
+        }
+    }
+
+    /// 選択の版。選択を替えるたびに進む。
+    pub fn selection_rev(&self) -> u64 {
+        self.selection_rev
+    }
+
+    /// 選択全体（根の部分木の和）のワールドの境界箱。選択が無ければ空。
+    pub fn selection_bounds(&self) -> model_reviewer_core::math::Aabb {
+        let Some(doc) = self.doc.as_ref() else {
+            return model_reviewer_core::math::Aabb::empty();
+        };
+        self.selection_roots()
+            .into_iter()
+            .fold(model_reviewer_core::math::Aabb::empty(), |bounds, root| {
+                bounds.union(doc.subtree_bounds(root))
+            })
+    }
+
+    /// 描画へ渡す選択の範囲（定数で送る1つ・残り・基準）。控えが今の選択と文書に合うときだけ返す。
+    pub(crate) fn frame_selection(&self) -> Option<&parts::SelectionRanges> {
+        let doc = self.doc.as_ref()?;
+        let ranges = &self.selection_ranges;
+        (self.picked.primary() == self.selection
+            && ranges.rev == self.selection_rev
+            && ranges.doc_rev == self.history.doc_rev()
+            && ranges.nodes == doc.node_count())
+        .then_some(ranges)
     }
 
     fn apply_inner(&mut self, cmd: Command) {
@@ -477,10 +557,20 @@ impl Session {
                 if self.model.is_some() && self.pick_index.is_none() {
                     self.status_text = "選択の準備中です".to_owned();
                 } else {
-                    pick::view_click(self, ndc);
+                    pick::view_click(self, ndc, false);
+                }
+            }
+            Command::ViewClickAdd { ndc } => {
+                if self.model.is_some() && self.pick_index.is_none() {
+                    self.status_text = "選択の準備中です".to_owned();
+                } else {
+                    pick::view_click(self, ndc, true);
                 }
             }
             Command::Select(id) => parts::select(self, id),
+            Command::SelectToggle(id) => parts::toggle(self, id),
+            Command::SelectRows { ids, primary } => parts::select_rows(self, ids, primary),
+            Command::SelectAll => parts::select_all(self),
             Command::SetVisible { node, visible } => {
                 if self.block_edit_if_locked() {
                     return;
@@ -723,6 +813,7 @@ impl Session {
         self.color_cache.set(None);
         self.doc = Some(Document::new(Arc::clone(&model)));
         self.model = Some(model);
+        parts::refresh_ranges(self);
         self.measurement.clear();
         self.snap_preview = None;
         section::reset(self);
@@ -1440,7 +1531,7 @@ impl Session {
         self.export_failed = false;
         self.model_ref = incoming.model_ref;
         self.review = Some(review.unwrap_or_else(|| ReviewState::new(&doc)));
-        self.selection = None;
+        parts::set_single(self, None);
         self.selected_annotation = None;
         self.annotate_mode = false;
         if self.tool == Tool::Annotate {
@@ -1451,6 +1542,7 @@ impl Session {
         self.shown_loader = self.loader.take();
         self.doc = Some(doc);
         self.model = Some(model);
+        parts::refresh_ranges(self);
         self.exported_no_box.clear();
         self.export_colors = Default::default();
         self.reset_textures();
@@ -1610,7 +1702,11 @@ fn interrupts_transform(cmd: &Command, transform: Option<&Transform>) -> bool {
         | Command::DroppedFiles(_)
         | Command::RelinkModel(_)
         | Command::ViewClick { .. }
+        | Command::ViewClickAdd { .. }
         | Command::Select(_)
+        | Command::SelectToggle(_)
+        | Command::SelectRows { .. }
+        | Command::SelectAll
         | Command::SetVisible { .. }
         | Command::HideSelected
         | Command::ShowAll

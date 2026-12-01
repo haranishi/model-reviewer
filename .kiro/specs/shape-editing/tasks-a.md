@@ -62,7 +62,9 @@
   - 追加する試験（単体）: `core/tests/batch.rs`（1個ずつの結果と一致、取り消しでビット単位に戻る、断ると変わらない、種を固定した乱数 200 通り）。`core/tests/history.rs` に4種の前進・取り消し・やり直しと、途中で断られたときの巻き戻し
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core --test batch --test history`
   - _Boundary: `core/src/{doc,history,visibility,review}.rs`、`core/src/doc/batch.rs`、`core/tests/{batch,history,doc}.rs`_ ／ _Depends: C0_ ／ _Requirements: 2.2, 2.3, 2.9, 3.7, 4.1, 4.2, 4.5_
-- [ ] 2.3 S1 集合をつなぐ（[design-a-selection.md](design-a-selection.md) の型 C・D の行）
+- [x] 2.3 S1 集合をつなぐ（[design-a-selection.md](design-a-selection.md) の型 C・D の行）
+  - 済み（2026-12-01）: `multi.rs` 9 件、`dump_state_has_selected`、`frame_selection_is_one_range_for_a_single_part`。全 902 件。実機で `flow-1`→`flow-2`・`edit-3`・`smoke`（画像は同じ時刻に流した 0.1.0 とバイト単位で同じ）
+  - 既存の試験は `Session.selection` へ直に書く（10 箇所）。書き換えずに通すため、直に書かれた値は次の `apply` で基準1個の集合として受け入れ、`apply` の終わりで食い違いを確かめる形にした。直した既存の試験は `dims.rs` の `DimsView` の組み立て3か所（`count` を足しただけ）
   - `Session.picked`、書く口 `parts::set_selection`、`apply` の終わりの確かめ、選択の版。`Command` の `SelectToggle`・`SelectRows`・`SelectAll`・`ViewClickAdd`（画面とキーにはまだつながない）。適用の前後の鍵の控えと引き直し。描画へ渡す範囲の控え。「選択を表示」と外形を選択全体に。状態の `selected` と `nodes[i].parent`
   - 追加する試験（単体）: `app/tests/multi.rs`（新規）に、足す・外す・範囲・全部・Esc、構造の変更の後も選択が同じ部品を指すこと、描画へ渡す値が1個のとき今と同じこと。自動操作の `dump_state_has_selected`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test multi --test select --test undo`、実機で `flow-1`→`flow-2`・`edit-3`

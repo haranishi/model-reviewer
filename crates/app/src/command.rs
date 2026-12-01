@@ -38,7 +38,21 @@ pub enum Command {
     ViewClick {
         ndc: Vec2,
     },
+    /// 3D ビューの Shift とクリック。当たった部品を選択に足すか外す。何にも当たらなければ
+    /// 選択を変えない。計測と注釈の道具では `ViewClick` と同じ（点を置く）。
+    ViewClickAdd {
+        ndc: Vec2,
+    },
     Select(Option<NodeId>),
+    /// 選択に足す（基準になる）。すでに選ばれていれば外す。
+    SelectToggle(NodeId),
+    /// 並びをまとめて選ぶ（一覧の範囲選択）。`primary` が基準になる。
+    SelectRows {
+        ids: Vec<NodeId>,
+        primary: NodeId,
+    },
+    /// 見えている部品を全部選ぶ。
+    SelectAll,
     SetVisible {
         node: NodeId,
         visible: bool,

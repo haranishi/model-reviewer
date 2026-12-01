@@ -15,7 +15,9 @@ use super::notes::Draft;
 
 const MISS: &str = "表面をクリックしてください";
 
-pub fn view_click(session: &mut Session, ndc: Vec2) {
+/// `add` は Shift とクリック。選択・移動・回転・拡大・図形の道具では、当たった部品を選択に
+/// 足すか外し、何にも当たらなければ選択を変えない。計測と注釈では素のクリックと同じ。
+pub fn view_click(session: &mut Session, ndc: Vec2, add: bool) {
     if session.draft.is_some() || !ndc.is_finite() {
         return;
     }
@@ -55,6 +57,13 @@ pub fn view_click(session: &mut Session, ndc: Vec2) {
         return;
     }
 
+    if add {
+        if let Some(hit) = hit {
+            super::parts::toggle(session, hit.node);
+            session.status_text.clear();
+        }
+        return;
+    }
     if let Some(hit) = hit {
         super::parts::select(session, Some(hit.node));
         session.status_text.clear();

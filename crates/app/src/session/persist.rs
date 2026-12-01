@@ -367,7 +367,7 @@ fn apply_in_place(session: &mut Session, file: &ReviewFile) {
             session.body_pending = false;
             session.advance_review_generation();
             session.review = Some(state);
-            session.selection = None;
+            super::parts::set_single(session, None);
             session.selected_annotation = None;
             session.annotate_mode = false;
             if session.tool == model_reviewer_core::gizmo::Tool::Annotate {

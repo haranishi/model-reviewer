@@ -55,7 +55,8 @@
   - _Boundary: `core/src/measure.rs`、`app/src/session/{measure,pick,mod}.rs`、`app/src/ui/{measure_panel,measure_view,viewport,status,ids}.rs`、`app/src/command.rs`、`app/src/automation/state.rs`、`app/e2e/`、`app/tests/`_ ／ _Depends: C0_ ／ _Requirements: 6.1, 6.2, 6.3, 6.4_
 
 - [ ] 5. 仕上げ
-- [ ] 5.1 F1 文書（[design-a-testing.md](design-a-testing.md) の「文書」）
+- [x] 5.1 F1 文書（[design-a-testing.md](design-a-testing.md) の「文書」）
+  - 済み（2026-12-01）: 全 998 件（`guide.rs` 6）。実機で `guide-13-multi`・`guide-14-stl-out` が成功し、4枚の画像を開いて確かめた。計測の章は文だけを足した（`guide-03-measure.json` は既存の手順で、書き換えない）。`docs/verify.md` が 100 行を越えたので、画像の素材の節を `docs/verify-textures.md` へ分けた。**足した4枚の画像は縮小と256色への変換をしていない**（`ffmpeg` が使えなかった。2560×1600、1枚 0.7〜1.3 MB）
   - README（日本語と英語）の「できること」「制限」、手順書の章「まとめて選ぶ・まとめる」「STL で渡す」と計測の章、`docs/verify.md`・`docs/roadmap.md`。円の計測が「クリックした3点から計算した値」であることを書く。画像は自動操作で撮る
   - 追加する試験: `app/tests/guide.rs`（手順書の章と画像の対応）に足した章を入れる。手順は `guide-13-multi.json`・`guide-14-stl-out.json`（新規）
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test guide`、実機で足した `guide-*` を流し、画像を開いて確かめる

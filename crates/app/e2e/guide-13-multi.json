@@ -1,0 +1,17 @@
+{
+  "timeout_secs": 30,
+  "steps": [
+    { "op": "open_model", "path": "../../../assets/samples/review-sample.glb" },
+    { "op": "wait_idle" },
+    { "op": "click_widget", "name": "parts.row.3" },
+    { "op": "click_widget", "name": "parts.row.4", "modifiers": ["command"] },
+    { "op": "click_widget", "name": "parts.row.6", "modifiers": ["command"] },
+    { "op": "sample", "label": "settle", "frames": 10 },
+    { "op": "screenshot", "path": "multi-select.png" },
+    { "op": "scroll_view", "at": [0.5, 0.5], "delta": [0, 0] },
+    { "op": "key", "key": "G", "modifiers": ["command"] },
+    { "op": "sample", "label": "settle", "frames": 10 },
+    { "op": "screenshot", "path": "multi-group.png" },
+    { "op": "quit" }
+  ]
+}

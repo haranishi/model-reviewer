@@ -20,6 +20,15 @@ const BAND: f32 = 4.0;
 const EYE_W: f32 = 18.0;
 const TRI_W: f32 = 16.0;
 const INDENT: f32 = 14.0;
+/// 字下げを打ち切ってでも、名前に残す幅。
+const NAME_MIN: f32 = 96.0;
+
+/// 行の字下げ。深さに比例するが、開閉の印と名前の幅（`NAME_MIN`）が残る所で打ち切る
+/// （深い枝でも、行を選ぶ・運ぶ・名前を直すができる）。打ち切った先の行は、同じ字下げに並ぶ。
+fn row_indent(depth: u32, row_width: f32) -> f32 {
+    let room = (row_width - BAND - EYE_W - TRI_W - NAME_MIN).max(0.0);
+    (depth as f32 * INDENT).min(room)
+}
 
 #[derive(Clone, Debug, Default)]
 struct TreeMem {
@@ -408,7 +417,7 @@ fn paint_row(
         egui::pos2(rect.min.x + BAND, rect.min.y),
         egui::vec2(EYE_W, ROW_H),
     );
-    let tri_x = eye_rect.max.x + depth as f32 * INDENT;
+    let tri_x = eye_rect.max.x + row_indent(depth, rect.width());
     let tri_rect =
         egui::Rect::from_min_size(egui::pos2(tri_x, rect.min.y), egui::vec2(TRI_W, ROW_H));
     let has_children = subtree_end as usize > index + 1;
@@ -767,7 +776,23 @@ fn advance(nodes: &[DocNode], collapsed: &HashSet<NodeKey>, index: usize) -> usi
 
 #[cfg(test)]
 mod tests {
-    use super::reveal_offset;
+    use super::{NAME_MIN, reveal_offset, row_indent};
+
+    #[test]
+    fn deep_rows_keep_room_for_the_name() {
+        // 浅い行は、深さどおりに字下げする。
+        assert_eq!(row_indent(0, 240.0), 0.0);
+        assert_eq!(row_indent(3, 240.0), 42.0);
+        // 深い行は字下げを打ち切り、開閉の印と名前の幅を残す（深さ 30 は、前は 420 だった）。
+        let fixed = super::BAND + super::EYE_W + super::TRI_W;
+        for width in [160.0, 240.0, 420.0] {
+            let deep = row_indent(30, width);
+            assert!(deep + fixed + NAME_MIN <= width, "{width}: {deep}");
+            assert!(row_indent(29, width) <= deep && deep <= row_indent(31, width));
+        }
+        // 名前の幅も取れないほど狭いときは、字下げしない。
+        assert_eq!(row_indent(30, 40.0), 0.0);
+    }
 
     #[test]
     fn fitted_list_does_not_move() {

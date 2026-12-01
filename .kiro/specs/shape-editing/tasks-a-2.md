@@ -3,7 +3,8 @@
 [tasks-a.md](tasks-a.md) の続き。進め方の約束と「共通4つ」は、そちらに書いたとおりである。
 
 - [ ] 3. まとめる・親子・名前・そろえる
-- [ ] 3.1 T1 名前を変える（[design-a-tree.md](design-a-tree.md) の「名前」）
+- [x] 3.1 T1 名前を変える（[design-a-tree.md](design-a-tree.md) の「名前」）
+  - 済み（2026-12-01）: 全 922 件（`tree.rs` 2、`multi.rs` 1、`undo.rs` 1、`gltf/tests/export.rs` 1 を追加）。入力を始めると今の名前を全部選ぶ。F2 の合図は egui の一時の記憶で一覧へ渡す。境界の外で直したもの: 手順書 `docs/guide/09-shortcuts.md` のキーの表（1行足し、100 行に収めるため見出しの下の空行を詰めた）、`toolrail.rs` のヘルプの行の一覧（1行足した）
   - `Command::Rename`、行の上の入力欄（ダブルクリックと F2。Enter で確定、Esc で戻す。空は受け付けない）、キーの表、ヘルプ
   - 追加する試験: 単体は `app/tests/tree.rs` に、入力の始め方・確定・取り消し・空の名前、`app/tests/undo.rs` に取り消しとやり直し、`gltf/tests/export.rs` に `renamed_node_round_trips`。自動操作は T3 の `group-1` に含める
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test tree --test undo`、`cargo test -p model-reviewer-gltf --test export`

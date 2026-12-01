@@ -46,6 +46,7 @@ pub enum Action {
     EditUndo,
     EditRedo,
     EditDuplicate,
+    EditRename,
     TexturePaste,
     TextureRemove,
     ToolSelect,
@@ -112,7 +113,7 @@ const fn shift_cmd(key: egui::Key) -> Option<(egui::Key, bool, bool)> {
 
 use egui::Key as K;
 
-const TABLE: [Row; 45] = [
+const TABLE: [Row; 46] = [
     (
         Action::FileNew,
         "file.new",
@@ -168,6 +169,13 @@ const TABLE: [Row; 45] = [
         "複製",
         Group::Edit,
         cmd(K::D),
+    ),
+    (
+        Action::EditRename,
+        "edit.rename",
+        "名前を変える",
+        Group::Edit,
+        key(K::F2),
     ),
     (
         Action::TexturePaste,
@@ -485,7 +493,7 @@ mod tests {
 
     #[test]
     fn table_order_matches_the_enum() {
-        assert_eq!(Action::ALL.len(), 45);
+        assert_eq!(Action::ALL.len(), 46);
         for (i, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), i, "{action:?}");
         }
@@ -519,14 +527,14 @@ mod tests {
                 assert_eq!(Chord::parse(&chord.to_file()), Ok(chord), "{action:?}");
             }
         }
-        assert_eq!(ids.len(), 45);
+        assert_eq!(ids.len(), 46);
         assert_eq!(Action::from_id("tool.unknown"), None);
     }
 
     /// 第3段階の既定（足した4つと Cmd+N を含む）を書き写して固定する。
     #[test]
     fn defaults_match_stage_three() {
-        let expected: [(&str, Option<&str>); 45] = [
+        let expected: [(&str, Option<&str>); 46] = [
             ("file.new", Some("Command+N")),
             ("file.open", Some("Command+O")),
             ("file.save_review", Some("Command+S")),
@@ -535,6 +543,7 @@ mod tests {
             ("edit.undo", Some("Command+Z")),
             ("edit.redo", Some("Shift+Command+Z")),
             ("edit.duplicate", Some("Command+D")),
+            ("edit.rename", Some("F2")),
             ("texture.paste", Some("Command+T")),
             ("texture.remove", None),
             ("tool.select", Some("V")),

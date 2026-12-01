@@ -60,7 +60,20 @@ fn family() -> Session {
 }
 
 fn harness(session: Session) -> egui_kittest::Harness<'static, Session> {
-    egui_kittest::Harness::builder()
+    harness_with_step(session, None)
+}
+
+/// `step_dt` を渡すと、1回の更新で進む時刻を変える（ダブルクリックは、2回のクリックの間が
+/// 短くないと成り立たない）。
+fn harness_with_step(
+    session: Session,
+    step_dt: Option<f32>,
+) -> egui_kittest::Harness<'static, Session> {
+    let mut builder = egui_kittest::Harness::builder();
+    if let Some(dt) = step_dt {
+        builder = builder.with_step_dt(dt);
+    }
+    builder
         .allow_missing_glyphs()
         .with_accessibility_check(false)
         .with_size(egui::vec2(320.0, 360.0))
@@ -396,6 +409,145 @@ fn list_follows_duplicate_delete_and_undo_through_commands() {
     harness.step();
     assert!(harness.query_by_label("arm コピー").is_none());
     assert_eq!(harness.state().doc.as_ref().unwrap().nodes().len(), 3);
+}
+
+// ---- 名前を変える（ダブルクリックか F2 の合図で始め、Enter で確定、Esc で戻す）
+
+/// 行をダブルクリックする。
+fn double_click_row(harness: &mut egui_kittest::Harness<'static, Session>, label: &str) {
+    // 前のクリックから間を空ける（続けて押すと、3回目・4回目のクリックに数えられる）。
+    for _ in 0..40 {
+        harness.step();
+    }
+    let pos = harness.get_by_label(label).rect().center();
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.step();
+    // 2回のクリックを、続けた2回の更新で送る（試験台の1回の更新は 1/60 秒にしてある）。
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        harness.step();
+    }
+    harness.step();
+    harness.step();
+}
+
+fn name_of(harness: &egui_kittest::Harness<'static, Session>, id: u32) -> String {
+    use model_reviewer_core::scene::SceneRead;
+    harness
+        .state()
+        .doc
+        .as_ref()
+        .unwrap()
+        .name(NodeId(id))
+        .to_owned()
+}
+
+fn retype(harness: &mut egui_kittest::Harness<'static, Session>, text: &str) {
+    assert!(
+        harness.ctx.text_edit_focused(),
+        "名前の入力欄に入力位置がある"
+    );
+    // 全部を選んでから打つと、前の名前を置き換える。
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.step();
+    harness.event(egui::Event::Text(text.to_owned()));
+    harness.step();
+}
+
+#[test]
+fn double_click_renames_and_enter_commits() {
+    let mut harness = harness_with_step(desk(), Some(1.0 / 60.0));
+    double_click_row(&mut harness, "脚B");
+    // 1回目のクリックで、その行が選ばれている。
+    assert_eq!(harness.state().selection, Some(NodeId(3)));
+    retype(&mut harness, "  右の脚  ");
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    harness.step();
+    // 前後の空白は落ちる。履歴の1回分になり、形の編集として未書き出しになる。
+    assert_eq!(name_of(&harness, 3), "右の脚");
+    assert_eq!(harness.state().history.len(), 1);
+    assert!(harness.state().doc_unsaved());
+    assert!(!harness.ctx.text_edit_focused());
+    harness.get_by_label("右の脚");
+    // 取り消しとやり直し。
+    harness.state_mut().apply(Command::Undo);
+    assert_eq!(name_of(&harness, 3), "脚B");
+    harness.state_mut().apply(Command::Redo);
+    assert_eq!(name_of(&harness, 3), "右の脚");
+}
+
+#[test]
+fn escape_and_empty_names_keep_the_old_name() {
+    let mut harness = harness_with_step(desk(), Some(1.0 / 60.0));
+    // 合図（F2 が置くもの）で、基準の部品の行の入力が始まる。
+    harness.state_mut().apply(Command::Select(Some(NodeId(4))));
+    let request = egui::Id::unique(model_reviewer::ui::ids::PARTS_RENAME_REQUEST);
+    harness.ctx.data_mut(|data| data.insert_temp(request, true));
+    harness.step();
+    harness.step();
+    retype(&mut harness, "書きかけ");
+    // 入力位置を手放す（Esc や、欄の外のクリック）と、名前は変わらない。
+    harness
+        .ctx
+        .memory_mut(|memory| memory.surrender_focus(egui::Id::unique("parts.rename")));
+    harness.step();
+    harness.step();
+    assert_eq!(name_of(&harness, 4), "脚C");
+    assert!(harness.state().history.is_empty());
+    harness.get_by_label("脚C");
+
+    // Esc のキーでも戻る。入力欄は消え、行の表示に戻る。
+    double_click_row(&mut harness, "脚C");
+    assert!(harness.ctx.text_edit_focused());
+    // 始めたときは今の名前が全部選ばれていて、打った字が置き換える。
+    harness.event(egui::Event::Text("打ちかけ".to_owned()));
+    harness.step();
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(!harness.ctx.text_edit_focused());
+    assert_eq!(name_of(&harness, 4), "脚C");
+    assert!(harness.state().history.is_empty());
+    harness.get_by_label("脚C");
+
+    // 始めたときに全部が選ばれているので、打った字だけが新しい名前になる。
+    double_click_row(&mut harness, "脚C");
+    harness.event(egui::Event::Text("左の脚".to_owned()));
+    harness.step();
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    harness.step();
+    assert_eq!(name_of(&harness, 4), "左の脚");
+    harness.state_mut().apply(Command::Undo);
+    assert_eq!(name_of(&harness, 4), "脚C");
+    assert!(harness.state().history.is_empty());
+
+    // 空（空白だけ）の名前は受け付けず、理由を出す。
+    double_click_row(&mut harness, "脚C");
+    retype(&mut harness, "   ");
+    harness.key_press(egui::Key::Enter);
+    harness.step();
+    harness.step();
+    assert_eq!(name_of(&harness, 4), "脚C");
+    assert!(harness.state().history.is_empty());
+    assert_eq!(
+        harness.state().status_text,
+        model_reviewer::session::tree::EMPTY_NAME
+    );
+    // 同じ名前なら、履歴に積まない。
+    harness.state_mut().apply(Command::Rename {
+        node: NodeId(4),
+        name: "脚C".to_owned(),
+    });
+    assert!(harness.state().history.is_empty());
 }
 
 // ---- 複数の行の選択（Cmd とクリックで足す・外す、Shift とクリックで範囲）

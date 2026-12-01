@@ -794,6 +794,37 @@ fn undo_or_redo_that_would_remove_a_part_with_a_draft_is_refused() {
 }
 
 #[test]
+fn rename_is_one_step_and_undo_redo_restore_the_name() {
+    let mut session = sample_session();
+    let name = |session: &Session| session.doc.as_ref().unwrap().name(ARM).to_owned();
+    session.apply(Command::Select(Some(ARM_TIP)));
+    session.apply(Command::Rename {
+        node: ARM,
+        name: " 腕 ".to_owned(),
+    });
+    assert_eq!(name(&session), "腕");
+    assert_eq!(session.history.len(), 1);
+    assert!(session.doc_unsaved() && !session.review_unsaved());
+    assert_eq!(session.status_text, "名前を「腕」に変えました");
+    // 取り消すと、名前が戻り、名前を変えた部品が選ばれる（ほかの操作と同じ）。
+    session.apply(Command::Undo);
+    assert_eq!(name(&session), "arm");
+    assert_eq!(session.selection, Some(ARM));
+    assert!(!session.doc_unsaved());
+    session.apply(Command::Redo);
+    assert_eq!(name(&session), "腕");
+    // 空の名前・同じ名前・表に無い部品は、何も積まない。
+    for (node, text) in [(ARM, "  "), (ARM, "腕"), (NodeId(99), "x")] {
+        session.apply(Command::Rename {
+            node,
+            name: text.to_owned(),
+        });
+    }
+    assert_eq!(session.history.len(), 1);
+    assert_eq!(name(&session), "腕");
+}
+
+#[test]
 fn large_counts_in_the_status_use_digit_groups() {
     assert_eq!(model_reviewer::ui::status::grouped(50001), "50,001");
     assert_eq!(model_reviewer::ui::status::grouped(999), "999");

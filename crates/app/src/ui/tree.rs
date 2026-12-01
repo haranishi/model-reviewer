@@ -29,6 +29,17 @@ struct TreeMem {
     seen_selection: Option<NodeId>,
     scroll: f32,
     viewport_h: f32,
+    /// 名前を打ち直している行。
+    renaming: Option<Renaming>,
+}
+
+/// 名前の入力の途中。行の上に1行の入力欄を重ねる。Enter で確定し、Esc と欄の外のクリックで戻す。
+#[derive(Clone, Debug)]
+struct Renaming {
+    key: NodeKey,
+    text: String,
+    /// 入力欄に入力位置を渡したか（始めた回に1度だけ渡す）。
+    focused: bool,
 }
 
 pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> usize {
@@ -59,7 +70,30 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> usi
     let selection = session.selection;
     let (scroll_row, total) = {
         let nodes = session.doc.as_ref().map(|doc| doc.nodes()).unwrap_or(&[]);
-        let scroll_row = sync_selection(ui, selection, nodes, &mut mem);
+        let mut scroll_row = sync_selection(ui, selection, nodes, &mut mem);
+        // F2: 基準の部品の行で、名前の入力を始める。畳まれていれば開き、見える所へ送る。
+        let request = egui::Id::unique(ids::PARTS_RENAME_REQUEST);
+        if ui.data_mut(|data| data.remove_temp::<bool>(request)) == Some(true)
+            && !session.edits_locked()
+            && let Some(id) = selection
+            && let Some(node) = nodes.get(id.0 as usize)
+        {
+            mem.renaming = Some(Renaming {
+                key: node.key,
+                text: node.name.to_string(),
+                focused: false,
+            });
+            reveal(nodes, &mut mem.collapsed, id);
+            scroll_row = row_of(nodes, &mem.collapsed, id.0 as usize);
+        }
+        // 打ち直している部品が消えたら（取り消しなど）、入力をやめる。
+        if mem
+            .renaming
+            .as_ref()
+            .is_some_and(|renaming| !nodes.iter().any(|node| node.key == renaming.key))
+        {
+            mem.renaming = None;
+        }
         let total = visible_len(nodes, &mem.collapsed);
         (scroll_row, total)
     };
@@ -232,6 +266,11 @@ fn paint_row(
     });
     let name_x = tri_rect.max.x;
     let name_rect = egui::Rect::from_min_max(egui::pos2(name_x, rect.min.y), rect.max);
+    if mem.renaming.as_ref().is_some_and(|r| r.key == key) {
+        paint_eye(&painter, eye_rect.center(), own, effective, locked);
+        rename_field(ui, mem, id, name_rect, out);
+        return;
+    }
     let row = ui.interact(
         name_rect,
         egui::Id::unique((ids::PARTS_ROW, id.0)),
@@ -312,6 +351,13 @@ fn paint_row(
         if !mem.collapsed.remove(&key) {
             mem.collapsed.insert(key);
         }
+    } else if row.double_clicked() && !locked {
+        // ダブルクリックで名前を打ち直す（1回目のクリックで、その行が選ばれている）。
+        mem.renaming = Some(Renaming {
+            key,
+            text: name.to_string(),
+            focused: false,
+        });
     } else if row.clicked() {
         // Cmd（Windows と Linux は Ctrl）は1行を足すか外す。Shift は基準の行から押した行までの
         // 見えている行を選ぶ。どちらも無ければ、その行だけを選ぶ。
@@ -332,6 +378,66 @@ fn paint_row(
         out.push(command);
         ui.data_mut(|data| data.insert_temp(egui::Id::unique("parts.tree.skip"), id));
     }
+}
+
+/// 名前の入力欄。Enter で確定（`Command::Rename`）、Esc と欄の外のクリックで戻す。入力位置が
+/// ある間は、キーの操作は入力欄のものになる（ほかのキーの操作は働かない）。
+fn rename_field(
+    ui: &mut egui::Ui,
+    mem: &mut TreeMem,
+    id: NodeId,
+    rect: egui::Rect,
+    out: &mut Vec<Command>,
+) {
+    let Some(renaming) = mem.renaming.as_mut() else {
+        return;
+    };
+    let field = egui::Id::unique(ids::PARTS_RENAME);
+    let edit = ui.put(
+        rect,
+        egui::TextEdit::singleline(&mut renaming.text)
+            .id(field)
+            .desired_width(rect.width())
+            .margin(egui::Margin::symmetric(2, 0)),
+    );
+    reg(ids::PARTS_RENAME, &edit);
+    if !renaming.focused {
+        // 始めた回に入力位置を渡し、今の名前を全部選ぶ（打った字が前の名前を置き換える）。
+        renaming.focused = true;
+        edit.request_focus();
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::default(),
+                egui::text::CCursor::end_of_str(&renaming.text),
+            )));
+        state.store(ui.ctx(), field);
+        return;
+    }
+    // `Response::has_focus` は前面でないウィンドウで常に偽になるので、egui の記憶で確かめる。
+    // 入力位置が無くなっていれば（Enter・Esc・欄の外のクリック・行が画面の外へ出た）終える。
+    if ui.memory(|memory| memory.has_focus(field)) {
+        return;
+    }
+    if edit.lost_focus() {
+        let (enter, escape) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::Enter),
+                input.key_pressed(egui::Key::Escape),
+            )
+        });
+        if enter {
+            out.push(Command::Rename {
+                node: id,
+                name: renaming.text.clone(),
+            });
+        } else if escape {
+            // この Esc は入力をやめるためのもの。選択の解除など、ほかの Esc の働きをさせない。
+            crate::app::mark_text_escape(ui.ctx());
+        }
+    }
+    mem.renaming = None;
 }
 
 /// 行の右端からの、選択の印の中心の位置。

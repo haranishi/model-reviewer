@@ -53,6 +53,11 @@ pub enum Command {
     },
     /// 見えている部品を全部選ぶ。
     SelectAll,
+    /// 部品の名前を変える。前後の空白は落とし、空なら断る。
+    Rename {
+        node: NodeId,
+        name: String,
+    },
     SetVisible {
         node: NodeId,
         visible: bool,

@@ -428,6 +428,14 @@ fn action_command(
             .selection
             .is_some()
             .then_some(Command::DuplicateSelected),
+        Action::EditRename => {
+            // 一覧が、基準の部品の行で名前の入力を始める（合図は egui の一時の記憶で渡す）。
+            if can_edit && session.selection.is_some() {
+                let request = egui::Id::unique(ui::ids::PARTS_RENAME_REQUEST);
+                ctx.data_mut(|data| data.insert_temp(request, true));
+            }
+            None
+        }
         Action::TexturePaste => Some(Command::PasteTextureDialog),
         Action::TextureRemove => Some(Command::RemoveTexture),
         Action::ToolSelect => tool(Tool::Select),

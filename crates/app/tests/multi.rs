@@ -656,6 +656,68 @@ fn command_a_selects_everything_except_while_typing() {
     let _ = harness.query_by_label("部品");
 }
 
+/// F2 は基準の部品の行で名前の入力を始める。入力中のキーは入力欄のもので、Esc は入力だけを
+/// やめる（選択は外れない）。
+#[test]
+fn f2_renames_the_primary_part_and_escape_only_leaves_the_field() {
+    use model_reviewer::ui::ids;
+    let (mut harness, seen) = support::harness(sample_session(), egui::vec2(960.0, 640.0));
+    harness.state_mut().apply(Command::Select(Some(NodeId(3))));
+    harness.state_mut().apply(Command::SelectToggle(NodeId(11)));
+    harness.run();
+    let before = harness
+        .state()
+        .doc
+        .as_ref()
+        .unwrap()
+        .name(NodeId(11))
+        .to_owned();
+    support::hover_view(&mut harness);
+    harness.key_press(egui::Key::F2);
+    harness.run();
+    assert!(
+        harness.ctx.text_edit_focused(),
+        "名前の入力欄に入力位置がある"
+    );
+    assert!(support::widget_rect(&harness, ids::PARTS_RENAME).is_some());
+
+    // 打った字は名前になり、道具の切り替え（M）や全選択（Cmd+A）は働かない。
+    seen.lock().unwrap().clear();
+    harness.key_press(egui::Key::M);
+    harness.event(egui::Event::Text("M".to_owned()));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.ctx.text_edit_focused());
+    assert!(support::widget_rect(&harness, ids::PARTS_RENAME).is_none());
+    assert_eq!(picked(harness.state()), vec![3, 11], "選択はそのまま");
+    assert_eq!(
+        harness.state().doc.as_ref().unwrap().name(NodeId(11)),
+        before
+    );
+    assert!(harness.state().history.is_empty());
+
+    // もう一度始めて、Enter で確定する。対象は基準の部品（最後に足した 11）。
+    harness.key_press(egui::Key::F2);
+    harness.run();
+    harness.event(egui::Event::Text("右のランプ".to_owned()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(
+        harness.state().doc.as_ref().unwrap().name(NodeId(11)),
+        "右のランプ"
+    );
+    assert_eq!(harness.state().history.len(), 1);
+    assert_eq!(picked(harness.state()), vec![3, 11]);
+}
+
 #[test]
 fn several_parts_show_a_count_instead_of_number_fields() {
     use egui_kittest::kittest::Queryable;

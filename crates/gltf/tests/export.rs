@@ -1688,3 +1688,43 @@ fn synth_base_refuses_models_of_another_shape() {
         );
     }
 }
+
+// ---- 段階A: 名前の変更
+
+/// 名前を変えた部品は、書き出して開き直すと同じ名前になる。変えた部品のノードだけが書き換わり、
+/// 書き出したものをそのままもう一度書き出しても、何も増えない。
+#[test]
+fn renamed_node_round_trips() {
+    let base = sample_glb();
+    let model = load_glb(&base).unwrap();
+    let mut scene = scene_of(&model);
+    // 根・子を持つ部品・葉を、日本語と記号を含む名前に変える。
+    let renamed = [
+        (0usize, "台車 一式"),
+        (2, "前の軸 \"A\""),
+        (11, "ランプ（赤）"),
+    ];
+    for (index, name) in renamed {
+        scene.nodes[index].name = name.to_owned();
+    }
+    let (_, written) = export(&base, &scene);
+    let files: Vec<u32> = renamed
+        .iter()
+        .map(|(index, _)| model.nodes[*index].gltf_index)
+        .collect();
+    assert_only_nodes_changed(&json_of(&base), &json_of(&written), &files);
+    let reopened = load_glb(&written).unwrap();
+    assert_eq!(reopened.nodes.len(), model.nodes.len());
+    for (index, node) in reopened.nodes.iter().enumerate() {
+        let expected = renamed
+            .iter()
+            .find(|(at, _)| *at == index)
+            .map_or(model.nodes[index].name.as_str(), |(_, name)| *name);
+        assert_eq!(node.name, expected, "部品 {index}");
+        assert_eq!(node.parent, model.nodes[index].parent);
+    }
+    // 開き直したものを、何も変えずに書き出すと、JSON も BIN も同じ。
+    let (_, again) = export(&written, &scene_of(&reopened));
+    assert_eq!(json_of(&again), json_of(&written));
+    assert_eq!(bin_of(&again), bin_of(&written));
+}

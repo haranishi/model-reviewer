@@ -47,6 +47,7 @@ mod pick;
 mod section;
 mod snap;
 pub mod texture;
+pub mod tree;
 mod view;
 
 pub use color::{ColorState, ColorView, selection_color};
@@ -590,6 +591,7 @@ impl Session {
             Command::SelectToggle(id) => parts::toggle(self, id),
             Command::SelectRows { ids, primary } => parts::select_rows(self, ids, primary),
             Command::SelectAll => parts::select_all(self),
+            Command::Rename { node, name } => tree::rename(self, node, &name),
             Command::SetVisible { node, visible } => {
                 if self.block_edit_if_locked() {
                     return;
@@ -1726,6 +1728,7 @@ fn interrupts_transform(cmd: &Command, transform: Option<&Transform>) -> bool {
         | Command::SelectToggle(_)
         | Command::SelectRows { .. }
         | Command::SelectAll
+        | Command::Rename { .. }
         | Command::SetVisible { .. }
         | Command::HideSelected
         | Command::ShowAll

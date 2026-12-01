@@ -182,6 +182,15 @@ pub fn operation_rows(keys: &KeyLabels) -> Vec<[String; 4]> {
             "Cmd+A（Ctrl+A）ですべて".to_owned(),
         ),
         (
+            "部品の名前を変える",
+            "一覧の行をダブルクリック",
+            "同じ",
+            format!(
+                "{} → Enter で確定、Esc で戻す",
+                key_or_none(keys, Action::EditRename)
+            ),
+        ),
+        (
             "全体表示／選択を表示／初期視点",
             "上部のボタン",
             "同じ",

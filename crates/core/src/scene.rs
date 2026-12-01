@@ -161,6 +161,9 @@ pub struct SourceFacts {
     /// 親を替えられないノード（ファイルの中の番号。昇順）。スキンを持つノード・骨・
     /// アニメーションの対象。
     pub fixed_parents: Vec<u32>,
+    /// 開いたシーンのほかのシーンからも届くノード（ファイルの中の番号。昇順）。この中の
+    /// ノードの子の並びを変えると、編集していないシーンから部品が消える・現れる。
+    pub other_scene_nodes: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

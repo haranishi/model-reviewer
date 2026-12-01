@@ -58,6 +58,15 @@ fn f32_bytes(values: &[f32]) -> Vec<u8> {
 }
 
 pub fn rich_glb() -> Vec<u8> {
+    rich_with("[7]")
+}
+
+/// シーン1も ROOT を根に持つ rich。ROOT の枝を、2つのシーンが共有する。
+pub fn rich_shared_scene_glb() -> Vec<u8> {
+    rich_with("[7,0]")
+}
+
+fn rich_with(other_roots: &str) -> Vec<u8> {
     let mut bin = Bin {
         bytes: Vec::new(),
         views: Vec::new(),
@@ -110,7 +119,7 @@ pub fn rich_glb() -> Vec<u8> {
 "extensions":{{"EXT_testdata_unknown":{{"nodes":[3,4],"note":"偽の拡張"}}}},
 "extras":{{"author":"testdata","nested":{{"a":[1,2.5,"x",null,true],"b":0.1}}}},
 "scene":0,
-"scenes":[{{"name":"main","nodes":[0],"extras":{{"s":0}}}},{{"name":"other","nodes":[7]}}],
+"scenes":[{{"name":"main","nodes":[0],"extras":{{"s":0}}}},{{"name":"other","nodes":{other_roots}}}],
 "nodes":[
 {{"name":"root","translation":[0.0,0.5,0.0],"children":[1,2,5,6]}},
 {{"name":"body","mesh":0,"matrix":[2.0,0.0,0.0,0.0,0.0,2.0,0.0,0.0,0.0,0.0,2.0,0.0,0.0,1.0,0.0,1.0],"children":[3]}},

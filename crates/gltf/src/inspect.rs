@@ -490,6 +490,36 @@ pub(crate) fn check_nodes(root: &Root) -> Result<(), LoadError> {
     Ok(())
 }
 
+/// 読み込みが使うシーンのほかのシーンから届くノード（昇順）。シーンが1つ以下なら空。
+pub(crate) fn other_scene_nodes(root: &Root) -> Vec<u32> {
+    if root.scenes.len() < 2 {
+        return Vec::new();
+    }
+    let used = root.scene.map(|index| index.value()).unwrap_or(0);
+    let mut seen = vec![false; root.nodes.len()];
+    let mut stack: Vec<usize> = root
+        .scenes
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != used)
+        .flat_map(|(_, scene)| scene.nodes.iter().map(|node| node.value()))
+        .collect();
+    while let Some(index) = stack.pop() {
+        match seen.get_mut(index) {
+            Some(flag) if !*flag => *flag = true,
+            _ => continue,
+        }
+        if let Some(children) = &root.nodes[index].children {
+            stack.extend(children.iter().map(|child| child.value()));
+        }
+    }
+    seen.iter()
+        .enumerate()
+        .filter(|&(_, &flag)| flag)
+        .map(|(index, _)| index as u32)
+        .collect()
+}
+
 pub(crate) fn scene_roots(root: &Root) -> Result<Vec<usize>, LoadError> {
     if root.scenes.is_empty() {
         let mut parents = vec![0u32; root.nodes.len()];

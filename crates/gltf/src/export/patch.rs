@@ -21,6 +21,18 @@ pub(crate) struct Shape {
     pub assigned: Vec<u32>,
 }
 
+/// ノード `file` の子の並びを書き換えてよいか。ほかのシーンからも届くノードは断る
+/// （共有するノードの `children` を変えると、編集していないシーンから部品が消える・現れる）。
+fn refuse_shared(base: &Base<'_>, file: usize) -> Result<(), ExportError> {
+    let shared = &base.model.source.other_scene_nodes;
+    if shared.binary_search(&(file as u32)).is_ok() {
+        return Err(ExportError::InvalidScene(format!(
+            "ほかのシーンも使う部品（ノード {file}）の中の並びを変えています"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportError> {
     let base = base::read(bytes, scene)?;
     let shape = shape(&base, scene)?;
@@ -52,6 +64,9 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
             if !(transform_changed || name_changed || children_changed || mesh.is_some()) {
                 continue;
             }
+            if children_changed {
+                refuse_shared(&base, file)?;
+            }
             let target = node_mut(nodes, file)?;
             if let Some(mesh) = mesh {
                 set(target, "mesh", Value::from(mesh));
@@ -82,6 +97,7 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
                 .filter(|child| shape.in_scene[*child as usize].is_none())
                 .collect();
             if kept.len() != base.children[file].len() {
+                refuse_shared(&base, file)?;
                 write_children(node_mut(nodes, file)?, &kept);
             }
         }

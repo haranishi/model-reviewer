@@ -140,6 +140,7 @@ fn assemble_with_sources(
         warnings,
         source: SourceFacts {
             fixed_parents: fixed_parents(root)?,
+            other_scene_nodes: inspect::other_scene_nodes(root),
         },
     };
     Ok(Assembled {

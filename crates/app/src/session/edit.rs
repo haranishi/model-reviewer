@@ -634,6 +634,13 @@ pub(super) fn execute(session: &mut Session, step: Step) -> Option<Applied> {
     let (Some(doc), Some(review)) = (session.doc.as_mut(), session.review.as_mut()) else {
         return None;
     };
+    // ほかのシーンも使う枝の親子は変えない（編集していないシーンから部品が消える・現れる）。
+    if let Some(name) = model_reviewer_core::reparent::shared_parent_touched(doc, &step.edits) {
+        session.status_text = format!(
+            "「{name}」は、このファイルのほかのシーンでも使われています。中の部品を足す・消す・移すと、そのシーンも変わるため、できません"
+        );
+        return None;
+    }
     let batch = step.edits.iter().any(|edit| {
         matches!(
             edit,

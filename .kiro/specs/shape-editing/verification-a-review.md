@@ -13,10 +13,13 @@
 | 20 | 直した | `escape_cancels_a_row_drag_and_keeps_the_selection`、`the_gap_between_rows_belongs_to_a_row_and_dropping_inside_itself_gives_the_reason` | 運ぶものを掴んだときに決め、Esc と選択の変化でやめる。行のすき間は近い行に入れる。自分の中へ落とすと理由を出す |
 | 3 | 直した | `files_that_appear_or_change_after_the_choice_are_kept`、`cancelling_during_the_last_check_keeps_the_destination`、GLB は `a_file_that_appears_after_the_choice_is_kept` | 選んだときに無かった保存先は、在るファイルを置き換えない方法で確定する。在った保存先は、選んだときの版のままなら置き換える。最後の確かめの後にも「やめる」を聞く |
 | 5 | 直した（断る） | `fixed_parents_refuse_but_their_descendants_move`（直す前は、動く部品の子を最上位へ出せた）、`parts_driven_by_bones_or_animation_keep_their_parent` | 付け替えの前後で、一番近い「骨・アニメーションの対象の祖先」が違う操作を断る。設計の前提（子孫は動きも保たれる）を直した |
+| 7 | 直した（断る） | `branches_shared_with_another_scene_keep_their_structure`、`structure_changes_under_a_node_another_scene_uses_are_refused`、`reachable_follows_children_from_the_scene_roots` | ほかのシーンからも届くノードを読み込みで覚え、その子の並びを変える操作（足す・消す・移す・まとめる）を編集の時点で断る。書き出しの組み立ても断り、照合は各シーンから届く部品を比べる |
 
 ## 分かれ道で決めたこと（後で変えられる）
 
 - 1: GLB の書き出しは、今までどおり作業の対象（自分で書き出した GLB）へ書き直せる。レビューのファイルだけを新しく断る。
 - 3: GLB の書き出しにも同じ確定を入れた。レビューの保存は今までどおり（小さなファイルで、書く時間が短い）。ハードリンクを作れない保存先では、確かめと付け替えの間にわずかな隙が残る。
+- 5: 骨を含む枝を、動く祖先の無い所どうしで移すのは通す。1つのスキンの骨が別々の根に分かれないか（glTF の「共通の根」）は調べていない。
+- 7: 断るのは構造の変更だけ。共有するノードの位置・名前・色の変更は通し、ほかのシーンにも現れる（ノードを共有するファイルの作りのため）。枝を編集用に複製する方法は採らなかった（元の番号を変えない決まりと、拡張が指す番号を直せないため）。
 - 20: 掴んだ行そのものへ戻して離したときは、理由を出さない（やめる操作として扱う）。
 - 2: 自動操作の画像（`screenshot`）にも同じ確かめを入れた。画像は一時ファイルを経由しない（保存の関数が拡張子で形式を決めるため）。

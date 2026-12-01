@@ -20,7 +20,9 @@ use model_reviewer_gltf::load_glb;
 use model_reviewer_testdata::rich::{
     ARM, BIN_BYTE_LENGTH, BODY, HAND, JOINT, LOADED_NODES, ORPHAN, ROOT, SKEWED, SKINNED,
 };
-use model_reviewer_testdata::{nested_descendants, rich_glb, sample_glb, stress_nested_glb};
+use model_reviewer_testdata::{
+    nested_descendants, rich_glb, rich_shared_scene_glb, sample_glb, stress_nested_glb,
+};
 
 // ---- 試験の補助 ----
 
@@ -694,6 +696,81 @@ fn deleting_a_root_rewrites_only_the_scene_in_use() {
     assert_eq!(json["scenes"][1], before["scenes"][1]);
     assert_eq!(json["scene"], 0);
     assert_eq!(load_glb(&written).unwrap().nodes.len(), 1);
+}
+
+/// ほかのシーンも使う枝の親子を変えると、編集していないシーンから部品が消える・現れる。
+/// 書き出しは断る（アプリは、編集の時点で断る）。
+#[test]
+fn structure_changes_under_a_node_another_scene_uses_are_refused() {
+    let base = rich_shared_scene_glb();
+    let model = load_glb(&base).expect("loads");
+    // 読み込みは、ほかのシーンから届くノードを覚える（シーン1の根は ORPHAN と ROOT）。
+    assert_eq!(
+        model.source.other_scene_nodes,
+        (0..=7).collect::<Vec<u32>>()
+    );
+    // 元の rich は、シーン1が ORPHAN だけを持つ（開いたシーンと枝を共有しない）。
+    assert_eq!(
+        load_glb(&rich_glb()).unwrap().source.other_scene_nodes,
+        vec![ORPHAN]
+    );
+    let refused = |scene: &ExportScene, what: &str| match build(&base, scene) {
+        Err(ExportError::InvalidScene(reason)) => {
+            assert!(reason.contains("ほかのシーン"), "{what}: {reason}")
+        }
+        other => panic!("{what}: {:?}", other.map(|_| ())),
+    };
+    // 削除: root の children から arm が外れる。
+    let mut scene = scene_of(&model);
+    let arm = position(&scene, ARM);
+    remove_subtree(&mut scene, arm);
+    refused(&scene, "delete");
+    // 追加: root の下に部品を足す。
+    let mut scene = scene_of(&model);
+    let root = position(&scene, ROOT);
+    let at = last_child_slot(&scene, root);
+    let prim = PrimId(scene.base_primitive_count);
+    scene.added.push(tetra());
+    let shape = added_node(
+        Some(root as u32),
+        "足した形",
+        Affine3A::IDENTITY,
+        vec![Draw {
+            prim,
+            base_color: [1.0; 4],
+            tex: None,
+        }],
+    );
+    insert(&mut scene, at, vec![shape]);
+    refused(&scene, "add");
+    // 位置と名前だけの変更は書ける（ノードを共有する以上、ほかのシーンにも同じ変更が現れる）。
+    let mut scene = scene_of(&model);
+    let hand = position(&scene, HAND);
+    scene.nodes[hand].local = translated(scene.nodes[hand].local, Vec3::X);
+    let (_, written) = export(&base, &scene);
+    assert_eq!(
+        json_of(&written)["scenes"][1],
+        reparse(&json_of(&base)["scenes"][1])
+    );
+    // 根を外すのは、使っているシーンの根の並びだけが変わるので書ける。
+    let mut scene = scene_of(&model);
+    let prim = PrimId(scene.base_primitive_count);
+    scene.added.push(tetra());
+    scene.nodes.push(added_node(
+        None,
+        "新しい根",
+        Affine3A::IDENTITY,
+        vec![Draw {
+            prim,
+            base_color: [1.0; 4],
+            tex: None,
+        }],
+    ));
+    let at = position(&scene, ROOT);
+    remove_subtree(&mut scene, at);
+    let (_, written) = export(&base, &scene);
+    let json = json_of(&written);
+    assert_eq!(node(&json, ROOT)["children"], serde_uints(&[1, 2, 5, 6]));
 }
 
 // ---- 7. 書き出したファイルを土台にもう一度 ----

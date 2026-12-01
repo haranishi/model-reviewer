@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use glam::{Affine3A, DAffine3, DMat3};
 
-use crate::doc::{DocNode, Document, Moved};
+use crate::doc::{DocNode, Document, Moved, NodeKey, Subtree};
 use crate::gizmo;
+use crate::history::Edit;
 use crate::scene::{NodeId, SceneRead};
 
 /// 付け替え・ばらすを断る理由。名前は、当たった部品を1つ入れる。
@@ -80,6 +81,39 @@ pub fn is_fixed(doc: &Document, node: &DocNode) -> bool {
         .into_iter()
         .flatten()
         .any(|file| fixed.binary_search(&file).is_ok())
+}
+
+/// 構造を変える操作（足す・消す・移す）が、開いたシーンのほかのシーンも使う部品の、子の並びを
+/// 変えるなら、その部品の名前。共有するノードの `children` を変えると、編集していないシーン
+/// から部品が消える・現れる。足した部品（ファイルに無い）は、ほかのシーンから届かない。
+pub fn shared_parent_touched(doc: &Document, edits: &[Edit]) -> Option<Arc<str>> {
+    let shared = &doc.base().source.other_scene_nodes;
+    if shared.is_empty() {
+        return None;
+    }
+    let hit = |key: Option<NodeKey>| -> Option<Arc<str>> {
+        let node = doc.node(doc.id_of(key?)?)?;
+        let opened = doc.base().nodes.get(node.opened_node?.0 as usize)?;
+        shared
+            .binary_search(&opened.gltf_index)
+            .is_ok()
+            .then(|| Arc::clone(&node.name))
+    };
+    // 削除の依頼は、戻す場所がまだ埋まっていない。取り除く根の、いまの親を見る。
+    let parent_of = |piece: &Subtree| -> Option<NodeKey> {
+        let id = doc.id_of(piece.nodes.first()?.key)?;
+        doc.key(doc.node(id)?.parent?)
+    };
+    edits.iter().find_map(|edit| match edit {
+        Edit::Insert { at, .. } => hit(at.parent),
+        Edit::InsertMany { cuts } => cuts.iter().find_map(|cut| hit(cut.parent)),
+        Edit::Remove { piece, .. } => hit(parent_of(piece)),
+        Edit::RemoveMany { cuts } => cuts.iter().find_map(|cut| hit(parent_of(&cut.piece))),
+        Edit::MoveNodes { to, moved } => {
+            hit(to.parent).or_else(|| moved.iter().find_map(|moved| hit(moved.from_parent)))
+        }
+        _ => None,
+    })
 }
 
 /// `from`（その部品自身を含む）から上へたどって、最初に当たる「親を替えられないノード」。
@@ -354,6 +388,7 @@ mod tests {
             warnings: Vec::new(),
             source: SourceFacts {
                 fixed_parents: fixed.to_vec(),
+                ..SourceFacts::default()
             },
         }))
     }

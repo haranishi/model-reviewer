@@ -599,6 +599,42 @@ fn parts_driven_by_bones_or_animation_keep_their_parent() {
     assert_worlds_consistent(&session);
 }
 
+/// 2つのシーンが同じ枝を使うファイルでは、その枝の中の親子を変えると、編集していないシーン
+/// からも部品が消える・現れる。足す・消す・移す・まとめるを断る。位置と色は変えられる。
+#[test]
+fn branches_shared_with_another_scene_keep_their_structure() {
+    let mut session = session_of(&model_reviewer_testdata::rich_shared_scene_glb());
+    let hand = id(&session, "hand").0;
+    let root = id(&session, "root").0;
+    let skewed = id(&session, "skewed").0;
+    let reason = "は、このファイルのほかのシーンでも使われています";
+    session.apply(Command::Select(None));
+    refused(&mut session, move_into(hand, Some(root)), reason);
+    refused(&mut session, move_into(hand, None), reason);
+    select(&mut session, &[skewed]);
+    refused(&mut session, Command::DeleteSelected, reason);
+    refused(&mut session, Command::DuplicateSelected, reason);
+    refused(&mut session, Command::Group, reason);
+    // 位置を変えるのは構造を変えない。
+    let local = session.doc.as_ref().unwrap().nodes()[skewed as usize].local;
+    session.apply(Command::Select(Some(NodeId(hand))));
+    let mut trs =
+        decompose(&session.doc.as_ref().unwrap().nodes()[hand as usize].local).expect("分けられる");
+    trs.translation += Vec3::X;
+    session.apply(Command::CommitLocal(trs));
+    assert_eq!(session.history.len(), 1);
+    assert_eq!(
+        session.doc.as_ref().unwrap().nodes()[skewed as usize].local,
+        local
+    );
+    // 枝を共有しないファイルでは、今までどおり。
+    let mut session = session_of(&model_reviewer_testdata::rich_glb());
+    let skewed = id(&session, "skewed").0;
+    select(&mut session, &[skewed]);
+    session.apply(Command::DuplicateSelected);
+    assert_eq!(session.history.len(), 1);
+}
+
 #[test]
 fn ungroup_refuses_shapes_empty_and_hidden_groups() {
     let mut session = sample_session();

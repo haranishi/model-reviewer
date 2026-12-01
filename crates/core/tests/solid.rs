@@ -313,6 +313,41 @@ fn inspection_stops_when_told_to() {
     assert_eq!(asked, 2);
 }
 
+/// 進み具合は、塊の走査が終わるまで見込みに届かない（直す前は、最初の走査の終わりで届き、
+/// 塊の走査の間は「見込み ÷ 見込み」を知らせ続けた）。
+#[test]
+fn progress_stays_below_the_total_until_the_lumps_are_done() {
+    // 離れた四面体 40,000 個（16万枚）。辺は 24万本で、塊の表に入りきる。
+    let mut many = prim(&[], &[]);
+    for index in 0..40_000u32 {
+        let one = tetra([index as f32 * 2.0, 0.0, 0.0], [1.0; 3]);
+        let base = many.vertices.len() as u32;
+        many.vertices.extend(one.vertices.iter().cloned());
+        many.indices
+            .extend(one.indices.iter().map(|index| base + index));
+    }
+    let mut told = Vec::new();
+    let mut inspector = Inspector::new(DEFAULT_BUDGET);
+    let report = inspector
+        .inspect(
+            160_000,
+            &|sink| visit(&[&many], sink),
+            &mut |done, total| {
+                told.push((done, total));
+                true
+            },
+        )
+        .unwrap();
+    assert!(report.is_closed(), "{report:?}");
+    // 最初の走査で2回、塊の走査（2回）で4回。
+    assert!(told.len() >= 6, "{told:?}");
+    assert!(told.iter().all(|(done, total)| done < total), "{told:?}");
+    assert!(
+        told.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "{told:?}"
+    );
+}
+
 #[test]
 fn zero_area_triangles_are_counted_and_left_out() {
     let cube = shapes::build(ShapeKind::Cube, 2.0);

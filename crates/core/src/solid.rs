@@ -257,6 +257,11 @@ impl Lumps {
     }
 }
 
+/// 塊の走査（2回）の延べの数。1を足して、走査が終わるまで見込みに届かないようにする。
+fn lump_work(triangles: u64) -> u64 {
+    triangles.saturating_mul(2).saturating_add(1)
+}
+
 /// 閉じた形の検査の道具。控えを部品の間で使い回す。
 pub struct Inspector {
     keys: Vec<u128>,
@@ -281,16 +286,16 @@ impl Inspector {
     fn by_lump(
         &mut self,
         visit: &dyn Fn(&mut Sink<'_>),
-        expected: u64,
+        (done, expected): (u64, u64),
         keep_going: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Option<Option<(bool, f64)>> {
         let lumps = &mut self.lumps;
         lumps.clear();
-        let (mut cancelled, mut too_many, mut seen) = (false, false, 0u64);
+        let (mut cancelled, mut too_many, mut seen) = (false, false, done);
         // 1回目: 同じ面の辺をつなぐ（辺を共有する面どうしが同じ塊になる）。
         visit(&mut |face| {
             seen += 1;
-            if seen.is_multiple_of(ASK_EVERY) && !keep_going(expected, expected) {
+            if seen.is_multiple_of(ASK_EVERY) && !keep_going(seen, expected) {
                 cancelled = true;
                 return false;
             }
@@ -319,7 +324,7 @@ impl Inspector {
         lumps.six_scale.resize(lumps.parent.len(), 0.0);
         visit(&mut |face| {
             seen += 1;
-            if seen.is_multiple_of(ASK_EVERY) && !keep_going(expected, expected) {
+            if seen.is_multiple_of(ASK_EVERY) && !keep_going(seen, expected) {
                 cancelled = true;
                 return false;
             }
@@ -443,9 +448,16 @@ impl Inspector {
         let (mut open_edges, mut repeated_faces) = (0u64, 0u64);
         let mut pass = 0u64;
         while pass < passes {
-            let expected = counted.as_ref().map_or(triangles, |first| {
-                first.triangles.saturating_mul(passes + 1)
-            });
+            // 見込みには、後に続く塊の走査（2回）も入れる。入れないと、最初の走査が終わった所で
+            // 見込みに届き、まだ走査が残っているのに 100% と知らせる。
+            let expected = counted
+                .as_ref()
+                .map_or(triangles, |first| {
+                    first.triangles.saturating_mul(passes + 1)
+                })
+                .saturating_add(lump_work(
+                    counted.as_ref().map_or(triangles, |first| first.triangles),
+                ));
             let counting = counted.is_none();
             let sweep = self.sweep(
                 visit,
@@ -487,8 +499,9 @@ impl Inspector {
             first.six_volumes,
         );
         if matched {
-            let expected = first.triangles.saturating_mul(passes + 1);
-            if let Some(by_lump) = self.by_lump(visit, expected, keep_going)? {
+            // 塊の走査の進みは、ここまでの延べの数に続けて数える（終わるまで見込みに届かない）。
+            let total = visited.saturating_add(lump_work(first.triangles));
+            if let Some(by_lump) = self.by_lump(visit, (visited, total), keep_going)? {
                 (flat, six_volumes) = by_lump;
             }
         }

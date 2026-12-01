@@ -498,6 +498,21 @@ fn progress_counts_source_triangles_and_can_cancel() {
     });
     assert!(matches!(result, Err(StlWriteError::Cancelled)));
     assert_eq!(calls, 1);
+
+    // 書く前の座標の確かめは、描画の多い部品1つの途中でも「やめる」を聞く
+    // （直す前は、部品の切れ目でしか聞かず、1万個の描画を最後まで調べた）。
+    let cube = shapes::build(ShapeKind::Cube, 1.0);
+    let one = [StlPart {
+        world: Affine3A::IDENTITY,
+        prims: vec![&cube; 10_000],
+    }];
+    let mut calls = 0;
+    let result = model_reviewer_stl::survey_with(&one, &option, &mut || {
+        calls += 1;
+        calls < 2
+    });
+    assert!(matches!(result, Err(StlWriteError::Cancelled)));
+    assert_eq!(calls, 2);
 }
 
 /// 直前の部品の結果を使い回すのは、丸めた後の頂点の全部が厳密に同じ変位にあるときだけ。

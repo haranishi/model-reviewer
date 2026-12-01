@@ -110,6 +110,7 @@ fn survey_inner(
     keep_going: &mut dyn FnMut() -> bool,
 ) -> Result<u64, StlWriteError> {
     let mut triangles = 0u64;
+    let mut prims_seen = 0u64;
     for (index, part) in parts.iter().enumerate() {
         if index % 4096 == 0 && !keep_going() {
             return Err(StlWriteError::Cancelled);
@@ -119,6 +120,11 @@ fn survey_inner(
             return Err(StlWriteError::CoordOutOfRange);
         }
         for prim in &part.prims {
+            // 描画の多い部品1つでも、途中で「やめる」を聞く（部品の切れ目だけでは聞けない）。
+            prims_seen += 1;
+            if prims_seen.is_multiple_of(4096) && !keep_going() {
+                return Err(StlWriteError::Cancelled);
+            }
             triangles += (prim.indices.len() / 3) as u64;
             let bounds: Aabb = prim.local_aabb;
             if bounds.is_empty() {

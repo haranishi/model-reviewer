@@ -325,7 +325,8 @@ fn run(
         let mut tick = |visited: u64, expected: u64| {
             sample(&mut peak_mem);
             // この部品の中の進み（延べの数 ÷ 見込み）を、三角形の数に直して知らせる。
-            let within = (u128::from(own) * u128::from(visited.min(expected))
+            // 見込みを超えた延べの数（組を分け直したとき）も、部品が終わるまでは満たさない。
+            let within = (u128::from(own) * u128::from(visited.min(expected.saturating_sub(1)))
                 / u128::from(expected.max(1))) as u64;
             shown = shown.max(before + within);
             send(tx, wake, StlEvent::Inspecting { done: shown, total });

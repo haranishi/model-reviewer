@@ -375,6 +375,7 @@ pub(super) fn paste_target(session: &Session) -> Result<PasteTarget, &'static st
 }
 
 pub fn paste(session: &mut Session, path: PathBuf) {
+    session.accept_input(&path);
     match paste_target(session) {
         Ok(target) => {
             let deadline = session.paste_hooks.deadline();

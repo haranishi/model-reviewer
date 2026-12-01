@@ -909,6 +909,22 @@ impl Session {
         Ok(())
     }
 
+    /// GLB・STL の書き出し先にできないファイル: 開いたファイルと、読み込みを受け付けた入力
+    /// （読み込みを途中で切り替えた・失敗したものも含む）。このアプリが書き出したままの GLB は、
+    /// 開き直しても書き直せるので除く。レビューは別の一覧（`review_files`）が別の文で断る。
+    pub(super) fn export_forbidden(&self) -> Vec<PathBuf> {
+        let mut files = self.opened_files.clone();
+        for input in &self.accepted_inputs {
+            if !files.contains(input)
+                && !self.review_files.contains(input)
+                && !self.file_history.is_own_output_path(input)
+            {
+                files.push(input.clone());
+            }
+        }
+        files
+    }
+
     /// 読み込みを受け付けたファイルを、自動操作の出力から守る一覧へ入れる。
     pub(super) fn accept_input(&mut self, path: &Path) {
         if path.as_os_str().is_empty() {

@@ -1677,3 +1677,179 @@ fn select_parts_parses_a_stride() {
     assert!(parse(json!({"op": "select_parts", "ids": [1, 2]})).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+fn automation_for(script: &Path, out: &Path, keymap: Option<&Path>) -> Automation {
+    let mut args = vec![
+        "model-reviewer".to_owned(),
+        "--script".to_owned(),
+        script.to_str().unwrap().to_owned(),
+        "--out".to_owned(),
+        out.to_str().unwrap().to_owned(),
+    ];
+    if let Some(keymap) = keymap {
+        args.push("--keymap".to_owned());
+        args.push(keymap.to_str().unwrap().to_owned());
+    }
+    Automation::from_launch(&parse_args(args).unwrap())
+}
+
+/// 読み込みを切り替えて外した入力（先に開いたモデル）へは、GLB も STL も書き出せない。
+#[test]
+fn exports_keep_an_input_whose_load_was_replaced() {
+    use crate::command::{Command, StlChoice};
+    let dir = scratch("replaced-input");
+    let a = dir.join("a.glb");
+    let b = dir.join("b.glb");
+    let original = model_reviewer_testdata::sample_glb();
+    fs::write(&a, &original).unwrap();
+    fs::write(&b, model_reviewer_testdata::rich_glb()).unwrap();
+    let mut session = Session::default();
+    session.apply(Command::OpenModel(a.clone()));
+    session.apply(Command::OpenModel(b.clone()));
+    until(|| {
+        session.poll_loader();
+        session.model.is_some() && matches!(session.load, LoadPhase::Idle)
+    });
+    assert!(
+        !session.opened_files().iter().any(|file| file == &a),
+        "先のモデルが読み込まれている（この試験の前提が崩れた）"
+    );
+    session.apply(Command::ExportGlb(a.clone()));
+    until(|| {
+        session.poll_exporter();
+        !session.is_exporting()
+    });
+    assert_eq!(fs::read(&a).unwrap(), original, "GLB が入力を置き換えた");
+    assert!(session.export_error().is_some());
+    session.apply(Command::ExportStl {
+        path: a.clone(),
+        choice: StlChoice::default(),
+    });
+    until(|| {
+        session.poll_exporter();
+        !session.is_exporting()
+    });
+    assert_eq!(fs::read(&a).unwrap(), original, "STL が入力を置き換えた");
+    assert!(session.export_failed());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 未保存の確認で待っているモデルと、解析に失敗したレビューも、出力から守る。
+#[test]
+fn inputs_are_protected_before_the_confirmation_and_the_parse() {
+    use crate::command::Command;
+    let dir = scratch("early-inputs");
+    let b = dir.join("b.glb");
+    let original = model_reviewer_testdata::rich_glb();
+    fs::write(&b, &original).unwrap();
+    let mut session = sample_session();
+    session.mark_review_unsaved();
+    session.apply(Command::OpenModel(b.clone()));
+    assert!(session.dialog.is_some(), "未保存の確認が出ていない");
+    let err = super::write_state(&b, &session).unwrap_err();
+    assert!(err.contains("書けません"), "{err}");
+    assert_eq!(fs::read(&b).unwrap(), original);
+
+    let review = dir.join("newer.json");
+    fs::write(&review, br#"{"format_version": 999999}"#).unwrap();
+    let mut session = sample_session();
+    session.apply(Command::LoadReview(review.clone()));
+    assert!(matches!(session.load, LoadPhase::Failed(_)));
+    assert!(session.check_output_path(&review).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 手順の開始時に、手順が読むファイルを入力として覚え、出力と終了報告の書き先にさせない。
+/// 先に書き出してから開き直すファイルは入力にしない。名前の大文字小文字は区別しない。
+#[test]
+fn script_inputs_are_reserved_before_the_first_step() {
+    use super::{PathBase, PathStep};
+    let _guard = exit_lock();
+    let dir = scratch("script-inputs");
+    let out = dir.join("out");
+    fs::create_dir_all(&out).unwrap();
+    let script = dir.join("steps.json");
+    let at = |path: &str, base| PathStep {
+        path: path.to_owned(),
+        base,
+    };
+
+    fs::write(
+        &script,
+        r#"{"steps":[
+        {"op":"export_glb","path":"made.glb"},
+        {"op":"open_model","path":"made.glb","relative_to":"out"},
+        {"op":"open_model","path":"a.glb"},
+        {"op":"open_model","path":"b.glb"},
+        {"op":"paste_texture","path":"skin.png"},
+        {"op":"assert_state_equals","path":"golden.json"},
+        {"op":"quit"}]}"#,
+    )
+    .unwrap();
+    let automation = automation_for(&script, &out, None);
+    assert_eq!(automation.script_error(), None);
+    for (path, base) in [
+        ("a.glb", PathBase::Script),
+        ("A.GLB", PathBase::Script),
+        ("b.glb", PathBase::Script),
+        ("skin.png", PathBase::Script),
+        ("golden.json", PathBase::Script),
+        ("STEPS.JSON", PathBase::Script),
+        ("REPORT.JSON", PathBase::Out),
+    ] {
+        let err = automation.resolve_output(&at(path, base)).unwrap_err();
+        assert!(err.contains("書けません"), "{path}: {err}");
+    }
+    for path in ["made.glb", "state.json"] {
+        let made = automation.resolve_output(&at(path, PathBase::Out));
+        assert!(made.is_ok(), "{path}: {made:?}");
+    }
+
+    // 終了報告が入力（キー設定・照合の正解・レビュー）を置き換える手順は、始める前に断る。
+    let report = out.join("report.json");
+    let kept = br#"{"kept": true}"#;
+    let quit = r#"{"steps":[{"op":"quit"}]}"#;
+    let golden = r#"{"steps":[{"op":"assert_state_equals","path":"report.json","relative_to":"out"},{"op":"quit"}]}"#;
+    let review = r#"{"steps":[{"op":"load_review","path":"REPORT.json","relative_to":"out"},{"op":"quit"}]}"#;
+    for (steps, keymap) in [
+        (quit, Some(report.as_path())),
+        (golden, None),
+        (review, None),
+    ] {
+        fs::write(&script, steps).unwrap();
+        fs::write(&report, kept).unwrap();
+        let mut automation = automation_for(&script, &out, keymap);
+        let error = automation.script_error().unwrap_or_default().to_owned();
+        assert!(error.contains("終了報告"), "{steps}: {error}");
+        automation.write_report(&Session::default());
+        assert_eq!(fs::read(&report).unwrap(), kept, "{steps}");
+        assert_eq!(super::exit_code(), 1, "{steps}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 同梱の手順は、どれも自分の入力へ書かない（開始時の点検で止まらない）。
+#[test]
+fn bundled_scripts_do_not_write_their_inputs() {
+    let out = scratch("bundled-inputs");
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("e2e");
+    for entry in fs::read_dir(scripts).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let automation = automation_for(&path, &out, None);
+        assert_eq!(automation.script_error(), None, "{path:?}");
+        let run = automation.run.as_ref().unwrap();
+        for step in &run.steps {
+            let target = match &step.op {
+                Op::SaveReview(target) | Op::Screenshot(target) | Op::DumpState(target) => target,
+                _ => continue,
+            };
+            if let Err(err) = automation.resolve_output(target) {
+                panic!("{path:?}: {err}");
+            }
+        }
+    }
+    fs::remove_dir_all(out).unwrap();
+}

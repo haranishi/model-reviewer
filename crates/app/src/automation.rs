@@ -329,6 +329,8 @@ pub struct Automation {
     out_dir: Option<PathBuf>,
     /// 手順のファイル。出力と終了報告が置き換えないように覚える。
     script_path: Option<PathBuf>,
+    /// 手順が読む入力（`script_inputs`）。出力と終了報告が置き換えないように覚える。
+    inputs: Vec<PathBuf>,
     error: Option<String>,
     run: Option<ScriptRun>,
     saw_hook: bool,
@@ -346,6 +348,7 @@ impl Automation {
             active: launch.script.is_some(),
             out_dir: launch.out.clone(),
             script_path: launch.script.clone(),
+            inputs: launch.keymap.iter().cloned().collect(),
             error: None,
             run: None,
             saw_hook: false,
@@ -363,8 +366,20 @@ impl Automation {
             return automation;
         };
         match load_script(&script, &out) {
-            Ok(run) => automation.run = Some(run),
+            Ok(run) => {
+                automation.inputs.extend(script_inputs(&run));
+                automation.run = Some(run);
+            }
             Err(err) => automation.error = Some(err),
+        }
+        // 終了報告が入力を置き換える手順は、1つも進めずに断る（報告も書かない）。
+        let report = out.join(REPORT_NAME);
+        if automation.error.is_none() && automation.is_input_file(&report) {
+            automation.run = None;
+            automation.error = Some(format!(
+                "終了報告（report.json）の書き先が、手順が読むファイルと同じです: {}",
+                report.display()
+            ));
         }
         automation
     }
@@ -613,12 +628,12 @@ impl Automation {
                 self.mark_ok();
             }
             Op::ExportGlb(path) => {
-                session.apply(Command::ExportGlb(self.resolve_output(&path)?));
+                session.apply(Command::ExportGlb(self.resolve_export(&path)?));
                 self.mark_ok();
             }
             Op::ExportStl { path, choice } => {
                 session.apply(Command::ExportStl {
-                    path: self.resolve_output(&path)?,
+                    path: self.resolve_export(&path)?,
                     choice,
                 });
                 self.mark_ok();
@@ -902,7 +917,7 @@ impl Automation {
 
     /// 出力（状態・画像・レビュー・書き出し）の保存先。手順のファイル自身と、終了報告の書き先
     /// （`--out/report.json`。終了のときに報告が置き換える）は、手順の出力先にできない。
-    fn resolve_output(&self, path: &PathStep) -> Result<PathBuf, String> {
+    fn resolve_export(&self, path: &PathStep) -> Result<PathBuf, String> {
         let resolved = self.resolve(path)?;
         if self.is_script_file(&resolved) || self.is_report_file(&resolved) {
             return Err(format!(
@@ -913,16 +928,37 @@ impl Automation {
         Ok(resolved)
     }
 
+    /// 状態・画像・レビューの保存先。上に加えて、手順が読むファイル（`script_inputs`）へも
+    /// 書けない。GLB・STL の書き出しは、作業の側が開いた・受け付けた入力を画面と同じ文で断る
+    /// （断られた後も手順を続けられる）ので、ここでは止めない。
+    fn resolve_output(&self, path: &PathStep) -> Result<PathBuf, String> {
+        let resolved = self.resolve_export(path)?;
+        if self.is_input_file(&resolved) {
+            return Err(format!(
+                "手順が読むファイルへは書けません（先に書き出したものは開き直せます）: {}",
+                path.path
+            ));
+        }
+        Ok(resolved)
+    }
+
     fn is_script_file(&self, path: &Path) -> bool {
         self.script_path
             .as_ref()
-            .is_some_and(|script| crate::exporter::same_file(script, path))
+            .is_some_and(|script| crate::exporter::same_file_or_name(script, path))
     }
 
     fn is_report_file(&self, path: &Path) -> bool {
         self.out_dir
             .as_ref()
-            .is_some_and(|out| crate::exporter::same_file(&out.join(REPORT_NAME), path))
+            .is_some_and(|out| crate::exporter::same_file_or_name(&out.join(REPORT_NAME), path))
+    }
+
+    /// 手順が読む入力（モデル・レビュー・貼る画像・照合の正解・`--keymap`）か。
+    fn is_input_file(&self, path: &Path) -> bool {
+        self.inputs
+            .iter()
+            .any(|input| crate::exporter::same_file_or_name(input, path))
     }
 
     /// 終了報告を書いてよいか。報告も出力の1つなので、手順の出力と同じ確かめを通す（開いた・
@@ -931,6 +967,12 @@ impl Automation {
         if self.is_script_file(report) {
             return Err(format!(
                 "終了報告の書き先が手順のファイルと同じです: {}",
+                report.display()
+            ));
+        }
+        if self.is_input_file(report) {
+            return Err(format!(
+                "終了報告の書き先が、手順が読むファイルと同じです: {}",
                 report.display()
             ));
         }
@@ -1271,6 +1313,44 @@ impl Automation {
             set_exit_code(1);
         }
     }
+}
+
+/// 手順が、それより前のステップで書いていないのに読むファイル（モデル・レビュー・貼る画像・
+/// 照合の正解）。手順の出力と終了報告は、これを置き換えられない。先に書き出してから開き直す
+/// ファイルは、手順が作ったものなので入れない。名前の大文字小文字は区別しない。
+fn script_inputs(run: &ScriptRun) -> Vec<PathBuf> {
+    let mut inputs = Vec::new();
+    let mut written: Vec<PathBuf> = Vec::new();
+    for step in &run.steps {
+        let (path, reads) = match &step.op {
+            Op::OpenModel { path, .. }
+            | Op::LoadReview(path)
+            | Op::PasteTexture(path)
+            | Op::AssertState { path, .. } => (path, true),
+            Op::SaveReview(path)
+            | Op::ExportGlb(path)
+            | Op::ExportStl { path, .. }
+            | Op::Screenshot(path)
+            | Op::DumpState(path) => (path, false),
+            _ => continue,
+        };
+        if !script::is_plain_relative(&path.path) {
+            continue;
+        }
+        let resolved = match path.base {
+            PathBase::Script => run.script_dir.join(&path.path),
+            PathBase::Out => run.out_dir.join(&path.path),
+        };
+        if !reads {
+            written.push(resolved);
+        } else if !written
+            .iter()
+            .any(|earlier| crate::exporter::same_file_or_name(earlier, &resolved))
+        {
+            inputs.push(resolved);
+        }
+    }
+    inputs
 }
 
 impl ScriptRun {

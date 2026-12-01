@@ -180,7 +180,7 @@ pub(super) fn export_stl(session: &mut Session, path: PathBuf, choice: StlChoice
     let request = StlRequest {
         approved,
         target: path,
-        forbidden: session.opened_files.clone(),
+        forbidden: session.export_forbidden(),
         working: session.working_files(),
         base: doc.base().clone(),
         added: doc.added_primitives().to_vec(),

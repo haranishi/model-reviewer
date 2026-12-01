@@ -286,6 +286,8 @@ pub(super) fn open_guarded_with_identity(
     options: LoadOptions,
     expected: Option<ModelIdentity>,
 ) {
+    // 入力は、断る・未保存の確認で待つ・読み込みに失敗する、のどれになっても出力から守る。
+    session.accept_input(&path);
     if session.is_exporting() {
         session.status_text = "書き出し中は別のファイルを開けません".to_owned();
         return;
@@ -299,6 +301,7 @@ pub(super) fn open_guarded_with_identity(
 }
 
 pub(super) fn review_guarded(session: &mut Session, path: PathBuf) {
+    session.accept_input(&path);
     if session.is_exporting() {
         session.status_text = "書き出し中は別のファイルを開けません".to_owned();
         return;
@@ -362,6 +365,8 @@ fn refuse_new(session: &mut Session) -> bool {
 }
 
 pub fn load_review(session: &mut Session, path: PathBuf) {
+    // 解析に失敗したレビューも、出力から守る（登録は解析より前）。
+    session.accept_input(&path);
     super::persist::load_review(session, path);
 }
 

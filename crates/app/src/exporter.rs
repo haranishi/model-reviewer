@@ -266,6 +266,18 @@ pub(crate) fn start_with_history(
     ExportHandle { events }
 }
 
+/// 同じファイルか、大文字小文字だけが違う同じ名前か。まだ無い保存先は実体で照合できないので、
+/// 守る名前（手順が読む入力・終了報告）との比較は、大文字小文字を区別しない保存先でも当たる
+/// ように、名前の大文字小文字を無視する（区別する保存先では、別のファイルも断る側に倒れる）。
+pub(crate) fn same_file_or_name(a: &Path, b: &Path) -> bool {
+    same_file(a, b)
+        || matches!(
+            (normalize_path(a), normalize_path(b)),
+            (Some(na), Some(nb))
+                if na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase()
+        )
+}
+
 /// 2つのパスが同じファイルか（Unix は装置番号とiノード番号、Windows はファイルの識別子、または正規化したパスで判定）。
 /// リンク経由（シンボリックリンク・ハードリンク）と相対パスも含めて見分ける。
 pub fn same_file(a: &Path, b: &Path) -> bool {

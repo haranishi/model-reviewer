@@ -43,6 +43,14 @@ impl FileHistory {
             })
     }
 
+    /// このアプリが書き出して、その後だれも書き換えていないファイルか（内容は問わない）。
+    pub(crate) fn is_own_output_path(&self, path: &Path) -> bool {
+        fs::canonicalize(path)
+            .ok()
+            .and_then(|path| self.outputs.get(&path))
+            .is_some_and(|(_, stamp)| FileStamp::read(path).as_ref() == Some(stamp))
+    }
+
     pub(crate) fn protects_contents(&self, path: &Path) -> io::Result<bool> {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,

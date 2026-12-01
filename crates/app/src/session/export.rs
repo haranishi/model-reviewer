@@ -207,7 +207,7 @@ pub(super) fn export_glb(session: &mut Session, path: PathBuf) {
         approved,
         target: path,
         scene: export_scene(doc),
-        forbidden: session.opened_files.clone(),
+        forbidden: session.export_forbidden(),
         reviews: session.review_files.clone(),
         base_kind: export_base(session),
     };

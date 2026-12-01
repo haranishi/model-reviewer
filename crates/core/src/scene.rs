@@ -150,6 +150,17 @@ pub struct Model {
     pub bounds: Aabb,
     pub stats: ModelStats,
     pub warnings: Vec<LoadWarning>,
+    /// ファイルから読んだ、編集の可否に関わる事実。STL と新規の文書では空。
+    pub source: SourceFacts,
+}
+
+/// 読み込んだファイルについての事実。`Model` に項目を足すときは、ここへ足す（`Model` を手で
+/// 組み立てている所を直さずに済む）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceFacts {
+    /// 親を替えられないノード（ファイルの中の番号。昇順）。スキンを持つノード・骨・
+    /// アニメーションの対象。
+    pub fixed_parents: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -286,6 +297,7 @@ impl Model {
             bounds: Aabb::empty(),
             stats: ModelStats::default(),
             warnings: Vec::new(),
+            source: Default::default(),
         }
     }
 
@@ -436,6 +448,7 @@ mod tests {
                 ..ModelStats::default()
             },
             warnings: Vec::new(),
+            source: Default::default(),
         }
     }
 

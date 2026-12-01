@@ -91,6 +91,7 @@ fn model_of(prim: Primitive, worlds: &[Affine3A]) -> Model {
         bounds: Aabb::empty(),
         stats: ModelStats::default(),
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 

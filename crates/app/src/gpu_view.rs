@@ -546,7 +546,9 @@ fn frame_params(session: &Session, shown: Option<&Arc<Model>>) -> FrameParams {
         size_px: session.viewport_px,
         view_proj: camera.proj(aspect, &bounds) * camera.view(),
         eye: camera.eye(),
+        primary: selected.clone(),
         selected,
+        others: Default::default(),
         clear: theme::view_clear_linear(),
         display: session.display,
         grid: GridParams {

@@ -32,6 +32,7 @@ pub struct Moved { pub key: NodeKey, pub from_at: u32, pub from_parent: Option<N
                    pub before: Affine3A, pub after: Affine3A }                      // from_at は移す前の番号
 impl Step { pub fn with_selection(self, keys: Vec<NodeKey>) -> Self; }              // 取り消しの後に選ぶ並び。基準は今の `select`
 ```
+- 実装での変更（2026-12-01）: `Step.select` は公開の項目をやめ、`select()` と `selection()` で読む。並びを別の項目で足すと `Step` が 80 バイトから増え、選択が1個の操作の履歴の大きさ（変形1回 224 バイト）が変わるためである。1個までは鍵をそのまま、複数のときだけ並びを別に確保する。
 - **1個のときは今の `Edit` を使う。** `Remove`・`Insert`・`SetLocal`・`SetColors`・`SetLooks`・`SetVisible` の意味と大きさは変えない（L8 と、履歴のバイト数の記録が変わらない）。
 - 複数の変形・色・画像・非表示は、今の `Edit` を根の数だけ並べる。新しい種類は要らない。
 - 戻す場所を「移す前の番号」で持つのは、`Place`（親と次の兄弟の鍵）だと、次の兄弟も一緒に動いた場合に順に解くしかなく、1回の作り直しにできないからである。履歴は1列なので、取り消すときの文書は進んだ直後と同じ形である（`SetColors` と同じ頼り方）。

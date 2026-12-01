@@ -105,6 +105,7 @@ fn build(specs: &[(Option<usize>, Affine3A, Vec<u32>)], prims: Vec<Primitive>) -
         primitives: prims,
         bounds,
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 
@@ -851,6 +852,69 @@ fn a_transform_step_is_small() {
     );
     // 行列は SIMD の並びで1つ64バイト。設計の目安（200バイト）を少し超える。
     assert!(bytes <= 256, "{bytes}");
+    // 選ぶ並びを足せるようにしても、選択が1個の操作の見積もりは変わらない（0.1.0 は 224 バイト）。
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(bytes, 224);
+}
+
+#[test]
+fn with_selection_keeps_single_steps_as_they_were() {
+    let edit = || Edit::SetVisible {
+        key: NodeKey(1),
+        before: true,
+        after: false,
+    };
+    let plain = Step::new("非表示", vec![edit()], Some(NodeKey(1)));
+    // 基準1個だけの並びは、何も足さない（大きさも中身も同じ）。
+    let single = plain.clone().with_selection(vec![NodeKey(1)]);
+    assert_eq!(single, plain);
+    assert_eq!(single.bytes(), plain.bytes());
+    assert_eq!(single.select(), Some(NodeKey(1)));
+    assert!(single.selection().is_empty());
+    let none = Step::new("非表示", vec![edit()], None).with_selection(Vec::new());
+    assert_eq!(none.select(), None);
+    assert!(none.selection().is_empty());
+    // 複数の並びは控え、基準は `new` に渡した部品のまま。
+    let many = plain
+        .clone()
+        .with_selection(vec![NodeKey(3), NodeKey(4), NodeKey(1)]);
+    assert_eq!(many.select(), Some(NodeKey(1)));
+    assert_eq!(many.selection(), [NodeKey(3), NodeKey(4), NodeKey(1)]);
+    assert!(many.bytes() > plain.bytes());
+    // 基準と違う1個の並びも控える（まとめる前の選択が、まとめ役と別の1個のとき）。
+    let other = plain.with_selection(vec![NodeKey(7)]);
+    assert_eq!(other.selection(), [NodeKey(7)]);
+}
+
+#[test]
+fn applied_carries_the_selection_through_undo_and_redo() {
+    let mut world = World::new(family());
+    let step = Step::new(
+        "非表示",
+        vec![Edit::SetVisible {
+            key: NodeKey(4),
+            before: true,
+            after: false,
+        }],
+        Some(NodeKey(4)),
+    )
+    .with_selection(vec![NodeKey(7), NodeKey(4)]);
+    let (applied, _) = world
+        .history
+        .execute(step, &mut world.doc, &mut world.review)
+        .unwrap();
+    assert_eq!(applied.select, Some(NodeKey(4)));
+    assert_eq!(applied.selection, vec![NodeKey(7), NodeKey(4)]);
+    let undone = world
+        .history
+        .undo(&mut world.doc, &mut world.review)
+        .unwrap();
+    assert_eq!(undone.selection, vec![NodeKey(7), NodeKey(4)]);
+    let redone = world
+        .history
+        .redo(&mut world.doc, &mut world.review)
+        .unwrap();
+    assert_eq!(redone.selection, vec![NodeKey(7), NodeKey(4)]);
 }
 
 // ---- 性能（release で `cargo test --release -p model-reviewer-core --test history -- --ignored --nocapture`）

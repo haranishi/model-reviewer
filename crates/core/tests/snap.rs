@@ -108,6 +108,7 @@ fn model_of(prim: Primitive, world: Affine3A) -> Model {
         bounds: world_aabb,
         stats: ModelStats::default(),
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 

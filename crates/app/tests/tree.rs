@@ -40,6 +40,7 @@ fn install(session: &mut Session, nodes: Vec<Node>) {
             ..ModelStats::default()
         },
         warnings: Vec::new(),
+        source: Default::default(),
     });
     session.review = Some(ReviewState::new(&model));
     session.set_model(model);

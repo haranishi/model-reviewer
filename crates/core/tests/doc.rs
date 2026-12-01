@@ -102,6 +102,7 @@ fn build(specs: &[(Option<usize>, Affine3A, Vec<u32>)], prims: Vec<Primitive>) -
         primitives: prims,
         bounds,
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 

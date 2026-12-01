@@ -45,6 +45,8 @@ fn frame(section: Option<SectionPlane>, display: DisplayMode) -> FrameParams {
         view_proj: proj * view,
         eye,
         selected: None,
+        others: Default::default(),
+        primary: None,
         clear: CLEAR,
         display,
         grid: Default::default(),

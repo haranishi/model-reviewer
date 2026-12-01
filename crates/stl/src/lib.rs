@@ -94,6 +94,7 @@ fn assemble_model(parsed: binary::Parsed, options: &StlOptions<'_>) -> Model {
             placed_triangles: triangles,
         },
         warnings: parsed.warnings,
+        source: Default::default(),
     }
 }
 

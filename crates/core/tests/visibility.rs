@@ -39,6 +39,7 @@ fn family() -> Model {
             ..ModelStats::default()
         },
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 
@@ -110,6 +111,7 @@ fn without_child_a() -> Model {
             ..ModelStats::default()
         },
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 

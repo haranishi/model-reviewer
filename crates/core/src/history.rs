@@ -144,13 +144,30 @@ impl Edit {
     }
 }
 
+/// 取り消し・やり直しのあとで選ぶ部品。1個までは鍵をそのまま持ち、複数のときだけ並びを
+/// 別に確保する（`Step` の大きさを、選択が1個だった頃と同じ 80 バイトに保つ）。
+#[derive(Clone, Debug, PartialEq)]
+enum Reselect {
+    None,
+    One(NodeKey),
+    Many(Box<Reselection>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Reselection {
+    /// 基準の部品。
+    primary: Option<NodeKey>,
+    /// 選ぶ並び（選んだ順。基準が最後）。
+    keys: Vec<NodeKey>,
+}
+
 /// 1回分の操作。版の番号は `History::push` が振る。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub label: &'static str,
     pub edits: Vec<Edit>,
     /// 取り消し・やり直しのあとで選ぶ部品。
-    pub select: Option<NodeKey>,
+    select: Reselect,
     rev: u64,
     /// 積む前の文書の版とレビューの版（取り消しで戻す値）。
     before_doc_rev: u64,
@@ -162,16 +179,57 @@ impl Step {
         Self {
             label,
             edits,
-            select,
+            select: select.map_or(Reselect::None, Reselect::One),
             rev: 0,
             before_doc_rev: 0,
             before_review_rev: 0,
         }
     }
 
+    /// 取り消し・やり直しのあとで選ぶ並び（選んだ順）を付ける。基準は `new` に渡した部品のまま。
+    /// 並びが基準1個だけ（または空で基準も無い）なら、何も足さない。
+    pub fn with_selection(mut self, keys: Vec<NodeKey>) -> Self {
+        let primary = self.select();
+        let single = match keys.as_slice() {
+            [] => primary.is_none(),
+            [only] => primary == Some(*only),
+            _ => false,
+        };
+        if !single {
+            self.select = Reselect::Many(Box::new(Reselection { primary, keys }));
+        }
+        self
+    }
+
+    /// 取り消し・やり直しのあとで選ぶ部品（複数のときは基準の部品）。
+    pub fn select(&self) -> Option<NodeKey> {
+        match &self.select {
+            Reselect::None => None,
+            Reselect::One(key) => Some(*key),
+            Reselect::Many(many) => many.primary,
+        }
+    }
+
+    /// 取り消し・やり直しのあとで選ぶ並び。`with_selection` で付けていなければ空。
+    pub fn selection(&self) -> &[NodeKey] {
+        match &self.select {
+            Reselect::Many(many) => &many.keys,
+            _ => &[],
+        }
+    }
+
     /// 履歴の上限に数える大きさ（バイトの見積もり）。
     pub fn bytes(&self) -> u64 {
-        std::mem::size_of::<Self>() as u64 + self.edits.iter().map(Edit::bytes).sum::<u64>()
+        let selection = match &self.select {
+            Reselect::Many(many) => {
+                std::mem::size_of::<Reselection>()
+                    + many.keys.len() * std::mem::size_of::<NodeKey>()
+            }
+            _ => 0,
+        };
+        std::mem::size_of::<Self>() as u64
+            + selection as u64
+            + self.edits.iter().map(Edit::bytes).sum::<u64>()
     }
 
     fn changes_document(&self) -> bool {
@@ -205,6 +263,8 @@ pub struct Applied {
     /// 表示状態が変わった。
     pub visibility: bool,
     pub select: Option<NodeKey>,
+    /// 取り消し・やり直しのあとで選ぶ並び（`Step::with_selection`）。空なら `select` の1個だけ。
+    pub selection: Vec<NodeKey>,
     /// 適用の後の文書の版とレビューの版。
     pub doc_rev: u64,
     pub review_rev: u64,
@@ -446,7 +506,8 @@ fn apply_step(
     review: &mut ReviewState,
 ) -> Result<Applied, DocError> {
     let mut applied = Applied {
-        select: step.select,
+        select: step.select(),
+        selection: step.selection().to_vec(),
         label: step.label,
         ..Applied::default()
     };

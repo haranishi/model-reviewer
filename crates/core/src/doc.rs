@@ -1110,6 +1110,7 @@ pub(crate) mod tests {
             bounds: Aabb::empty(),
             stats: ModelStats::default(),
             warnings: Vec::new(),
+            source: Default::default(),
         };
         Document::new(Arc::new(model))
     }

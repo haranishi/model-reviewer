@@ -41,8 +41,9 @@
   - 確かめる: 共通4つ、`python3 scripts/release/package.py --selftest`。手元の配布物の手順は F2 で行う
   - _Boundary: `scripts/release/`、`.github/workflows/release.yml`、`docs/build.md`_ ／ _Depends: なし_ ／ _Requirements: 1.4, 1.11_
 
-- [ ] 1. 型
-- [ ] 1.1 C0 契約の先置き（[design-a-data.md](design-a-data.md)。**振る舞いを変えない**）
+- [x] 1. 型
+- [x] 1.1 C0 契約の先置き（[design-a-data.md](design-a-data.md)。**振る舞いを変えない**）
+  - 済み（2026-12-01）: 全試験 873 件、`smoke` の画像が 0.1.0 とバイト単位で同じ。`Step.select` は公開の項目から `select()` に替えた（並びを足しても `Step` を 80 バイトに保つため。変形1回の履歴は 224 バイトのまま）
   - `core::selection`（`SelectionSet` を中身まで）。`SourceFacts` と `Model.source`（既定は空。組み立てている所を全部直す）。`Step::with_selection` と `Applied.selection`。`FrameParams.others`・`primary`（描画器はまだ読まない）
   - 追加する試験（単体）: `selection.rs` の中に、足す・外す・基準の移り方、根の並び、範囲のつなぎ方、鍵からの引き直し。既存の試験は値を変えずに通り、件数が減らない
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core selection`、実機で `smoke`・`flow-1`・`edit-1`（画像が変わらない）

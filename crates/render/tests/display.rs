@@ -60,6 +60,8 @@ fn params(view_proj: Mat4, eye: Vec3, size: [u32; 2]) -> FrameParams {
         view_proj,
         eye,
         selected: None,
+        others: Default::default(),
+        primary: None,
         clear: CLEAR,
         display: DisplayMode::Faces,
         grid: GridParams::default(),

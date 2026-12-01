@@ -399,6 +399,7 @@ mod tests {
             bounds: Aabb::empty(),
             stats: ModelStats::default(),
             warnings: Vec::new(),
+            source: Default::default(),
         })
     }
 

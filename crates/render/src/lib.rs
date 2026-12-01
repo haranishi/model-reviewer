@@ -1250,6 +1250,7 @@ mod failure_tests {
                 placed_triangles: u64::from(count) * 2,
             },
             warnings: Vec::new(),
+            source: Default::default(),
         }
     }
 
@@ -1267,6 +1268,8 @@ mod failure_tests {
             view_proj: proj * view,
             eye,
             selected: None,
+            others: Default::default(),
+            primary: None,
             clear: CLEAR,
             display: Default::default(),
             grid: Default::default(),
@@ -1467,6 +1470,8 @@ mod uniform_tests {
             view_proj: Mat4::IDENTITY,
             eye: Vec3::Z,
             selected: None,
+            others: Default::default(),
+            primary: None,
             clear: [0.0, 0.0, 0.0, 1.0],
             display: Default::default(),
             grid: Default::default(),

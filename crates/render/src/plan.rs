@@ -4,6 +4,7 @@
 //! 送るのは1回である（要件9.3）。
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 use model_reviewer_core::scene::{Model, PrimId, SceneRead, Vertex};
@@ -53,7 +54,12 @@ pub struct FrameParams {
     pub size_px: [u32; 2],
     pub view_proj: Mat4,
     pub eye: Vec3,
+    /// 定数で送る選択の範囲（選択の範囲のうち一番広い1つ）。選択が1個なら、その部分木。
     pub selected: Option<Range<u32>>,
+    /// 残りの選択の範囲。昇順で重ならない。既定は空（`FrameParams::no_others`）。
+    pub others: Arc<[Range<u32>]>,
+    /// 基準の部品の範囲（輪郭を太くする）。選択が1個なら `selected` と同じ。
+    pub primary: Option<Range<u32>>,
     pub clear: [f32; 4],
     /// 既定（`Faces`）は第1段階と同じ絵。
     pub display: DisplayMode,

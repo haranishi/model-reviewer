@@ -137,6 +137,8 @@ fn assemble_with_sources(
         primitives: assembly.primitives,
         bounds,
         warnings,
+        // 親を替えられないノードの読み取りは、付け替えの計算（`core::reparent`）と一緒に入れる。
+        source: Default::default(),
     };
     Ok(Assembled {
         model,

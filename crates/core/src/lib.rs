@@ -13,6 +13,7 @@ pub mod review;
 pub mod review_file;
 pub mod scene;
 pub mod section;
+pub mod selection;
 pub mod shapes;
 pub mod snap;
 pub mod texture;

@@ -1502,6 +1502,7 @@ fn stl_like_model(scale: f32) -> Model {
             placed_triangles: 12,
         },
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 

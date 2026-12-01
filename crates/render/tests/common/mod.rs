@@ -139,6 +139,7 @@ pub fn model(primitives: Vec<Primitive>, specs: Vec<NodeSpec>) -> Model {
         bounds,
         stats,
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 

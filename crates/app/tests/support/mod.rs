@@ -102,6 +102,7 @@ pub fn two_cubes() -> Model {
         bounds,
         stats: ModelStats::default(),
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 

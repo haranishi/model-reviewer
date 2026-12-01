@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 1 | 直した | `working_glb_and_reviews_are_refused`（直す前は STL が作業中の GLB を置き換えた） | STL は、作業の対象（書き出した GLB）と、読み込んだ・保存したレビューを保存先にしない。GLB の書き出しも、レビューを保存先にしない |
 | 2 | 直した | `state_dump_protects_inputs_and_replaces_whole_files` | 状態と画像の書き出しは、開いたファイル・作業中のファイル・内容が同じ写しを断る。状態と `report.json` は、同じフォルダの一時ファイルに書き終えてから名前を替える（装置への書き切りは待たない） |
-| 25 | 道具を直した。値は測り直し予定 | `ready_signal_needs_the_whole_state_file` | 測定の道具は、合図のファイルが最後の閉じ括弧まで書かれた時に時計を止める。起動の値は進行役が測り直す |
+| 25 | 直した。値は 2026-12-02 に測り直した | `ready_signal_needs_the_whole_state_file` | 測定の道具は、合図のファイルが最後の閉じ括弧まで書かれた時に時計を止める。そのあと、開く場合の合図をレビューの保存に替えて起動を測り直した（状態の書き出しは段階A だけ形の検査を含むため。[軽さの記録](verification-a-lightness.md)） |
 | 12 | 直した | `select_all_with_nothing_visible_clears_the_selection` | 見える部品が無いときの「全部を選ぶ」は、選択を空にする |
 | 19 | 直した | `duplicate_copies_every_root_once`（やり直しの後の選択） | 根が2つ以上の複製は、やり直しの後も写しの全部を選ぶ |
 | 13 | 直した | `rotated_parts_meet_the_floor_and_the_base_at_their_vertices`（直す前は下の端が 0.119 浮いた） | そろえる・床に置くの外形を、回した箱でなく頂点から求める（`Document::subtree_exact_bounds`） |

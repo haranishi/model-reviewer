@@ -38,7 +38,7 @@
 | `tex-3` | STL の箱に貼って GLB に書き出し、開き直した部品の見た目と、操作前後の STL・PNG の SHA-256 を照合 |
 | `heavy-edit`・`heavy-inspect` | 下の重いモデルで性能を測る（先に生成する）。`heavy-inspect` は吸着の探索300回・断面の矢印のドラッグ・重い STL を開く |
 | `heavy-multi`・`heavy-stl` | 部品10万個のうち 1,000 個（並んだ範囲と、散らばったもの）を選んで動かし、複製・削除・まとめる・ばらすの時間を測る。`heavy-stl` は三角形 2,000 万枚を STL（1 GB）に書いて開き直し、数と外形を照らす |
-| `measure-open`・`measure-empty`・`measure-new`・`measure-orbit` | 軽さを測る道具が使う手順。前の3つは状態を書いた後、無い部品を待ち続ける（道具が終わらせる）ので、単独では流さない。[軽さの基準と測り方](measurements-lightness.md) |
+| `measure-open`・`measure-empty`・`measure-new`・`measure-orbit` | 軽さを測る道具が使う手順。前の3つは合図のファイル（開く場合はレビュー、ほかは状態）を書いた後、無い部品を待ち続ける（道具が終わらせる）ので、単独では流さない。[軽さの基準と測り方](measurements-lightness.md) |
 
 手順の `op` は `open_model`、`load_review`、`save_review`、`export_glb`、`export_stl`、`paste_texture`、`wait_idle`、`drag_view`、`drag_widget`、`scroll_view`、`click_view`、`click_widget`、`select_parts`、`hover_view`、`type_text`、`key`、`screenshot`、`dump_state`、`assert_state_equals`、`assert_state_value`、`sample`、`quit` です。`export_stl` は `unit`（mm・cm・m）・`up`（z・y）・`selected_only` を省略できます。断られても手順は止まらず、理由が状態の `export_copy_error` に入ります。`quit` と手順の終わりは、動いている書き出しが終わるのを待ち、待った書き出しが失敗したら手順も失敗にします。`assert_state_value` は状態の1か所（`pointer` は `/export_copy/triangles` の形）を `equals` と比べます。`assert_state_equals` は `export_copy` を比べません。`select_parts` は部品を番号で選びます（`first` から `step` おきに `count` 個）。一覧は見えている行しか押せないので、重いモデルで多くを選ぶときに使います。
 
@@ -65,7 +65,7 @@ cargo run --release -p model-reviewer-testdata -- stl-stress 1000000 ascii targe
 
 第12章は上の素材を生成してから `target/release/model-reviewer --script crates/app/e2e/guide-12-texture.json --out target/guide` で撮ります。`texture-view.png` は GLB の縞模様と「モデルの UV」、`texture-paste.png` は STL に貼った4色の模様と「1枚の大きさ」10 mm を確認します。この2枚は 2026-11-28 に macOS 27.2.1（Apple Silicon）、ウィンドウ 1280×800（倍率 2）で撮り、2560×1600 を 1280×800 に縮めてから256色に落としました。
 
-第13章と第14章の4枚（`multi-*.png`・`stl-out-*.png`）は 2026-12-01 に macOS 27.2（Apple Silicon）、ウィンドウ 1280×800（倍率 2）で撮りました。**縮小と256色への変換はまだで、2560×1600 のまま置いています**（公開の前に、上と同じ手順で落とします）。
+第13章と第14章の4枚（`multi-*.png`・`stl-out-*.png`）は 2026-12-02 に macOS 27.2.1（Apple Silicon）、ウィンドウ 1280×800（倍率 2）で撮り、2560×1600 を 1280×800 に縮めて（`scale=1280:800:flags=area`）から256色に落としました。撮った後の直しは画面の部分を変えていません。画面をロックしていると、小窓が出る途中の薄い状態で写るので、ロックしていない状態で撮ります。
 
 ## 性能値の定義
 

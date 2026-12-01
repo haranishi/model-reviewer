@@ -21,6 +21,8 @@ Apple Silicon（arm64）の Mac、macOS 27.2。自動操作は、リリースビ
 | `cargo deny --offline check licenses bans sources` | 通過。`Cargo.lock` は 0.1.0 から 0 行の差（外部のクレートを足していない） |
 | 自動操作 48 本（既存の 35 本は書き換えていない） | 48 本とも成功 |
 
+そのあと3回の点検と直し（[1回目](verification-a-review.md)・[2回目](verification-a-review-2.md)・[3回目](verification-a-review-3.md)）をしました。最後の版は 2026-12-02 に、同じ確かめと最低版 Rust 1.95 の `cargo check` を流し、試験 1,131 件（ignored を含む）と自動操作 48 本がすべて成功しました（上の表は直しの前の値です）。
+
 段階A で足した手順は 13 本です（`multi-1`・`multi-2`・`group-1`・`group-2`・`align-1`・`stlout-1`〜`3`・`measure-2`・`guide-13-multi`・`guide-14-stl-out`・`heavy-multi`・`heavy-stl`）。撮った画像は、選択の輪郭（基準は太く、ほかは細い）、まとめた一覧、STL の小窓と結果、角度の線と弧、円の輪と中心、1,000 個を選んだ右のパネルを開いて確かめました。
 
 ## STL の往復
@@ -65,4 +67,3 @@ Apple Silicon（arm64）の Mac、macOS 27.2。自動操作は、リリースビ
 - 配布物の大きさ（L6）。手元では配布物を組み立てられず（ライセンスの一覧は配布の自動の手順が作る）、判定は配布の自動の手順に残っています。
 - 親と子を両方選んだときの印の動きと、基準が親の子のときの輪郭の見え方（[危険①の表](verification-a-selection.md)）。
 - スキンつきのモデルを使った付け替えの実機。名前の打ち直しの実機。
-- 手順書に足した画像4枚は、縮小と 256 色への変換をしていません（変換の道具を使えませんでした）。

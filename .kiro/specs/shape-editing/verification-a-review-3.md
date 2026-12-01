@@ -14,7 +14,7 @@
 | 5 | Unix では一時ファイルを本人だけが読める許可で作り、確定の直前に元のファイルの許可（新しい保存先なら既定の許可）を付ける | `the_temp_file_is_private_until_it_is_committed` |
 | 13 | 検査の進み具合は、塊の走査が終わるまで見込みに届かない。書く前の座標の確かめは、描画 4,096 個ごとにも「やめる」を聞く | `progress_stays_below_the_total_until_the_lumps_are_done`、`progress_counts_source_triangles_and_can_cancel` |
 
-確かめたのは、上の試験と関係する試験の組（自動操作・書き出し・STL・レビュー・一覧）、`cargo fmt --all --check`、`cargo clippy --all-targets --workspace --locked -- -D warnings` です。全体の試験と自動操作48本は、この作業では流していません。
+直した回で流したのは、上の試験と関係する試験の組（自動操作・書き出し・STL・レビュー・一覧）、`cargo fmt --all --check`、`cargo clippy --all-targets --workspace --locked -- -D warnings` です。そのあと同じ日に、同じ内容の版で試験 1,131 件（ignored を含む）・release ビルド・Rust 1.95 の `cargo check`・自動操作48本がすべて成功しました。
 
 ## 直さないもの
 

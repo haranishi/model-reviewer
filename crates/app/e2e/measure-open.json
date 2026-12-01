@@ -3,7 +3,7 @@
   "steps": [
     {"op": "open_model", "path": "../../../assets/samples/review-sample.glb"},
     {"op": "wait_idle", "timeout_secs": 300},
-    {"op": "dump_state", "path": "ready.json"},
+    {"op": "save_review", "path": "ready.json"},
     {"op": "click_widget", "name": "measure.hold"}
   ]
 }

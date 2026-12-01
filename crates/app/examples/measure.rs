@@ -16,8 +16,9 @@
 //! ```
 //!
 //! `launch` はアプリを `--script` で起動する（画面は透明のまま）。起動した時刻から、手順が
-//! `dump_state` で合図のファイルを書くまでを測り、その `--settle-secs` 秒後に macOS の
-//! `footprint` で使用メモリを読む。読んだら、自分が起動したプロセスだけを終わらせる。
+//! 合図のファイルを書き終えるまでを測り、その `--settle-secs` 秒後に macOS の `footprint` で
+//! 使用メモリを読む。読んだら、自分が起動したプロセスだけを終わらせる。合図は、ファイルを
+//! 開くときはレビューの保存（どの版も同じ中身を書く）、ほかは状態の書き出し。
 //! `compare` の終了コードは、上限の中なら 0、越えたら 1、使い方の誤りは 2。
 
 use std::collections::BTreeMap;
@@ -312,17 +313,24 @@ impl Args {
     }
 }
 
-/// 合図の状態ファイルが書き終わっているか。時計は、名前が現れた時ではなく、ここで止める。
-/// 0.1.0 はファイルを作ってから中身を書き、今の版は書き終えてから名前を替えるので、名前が
-/// 現れた時点では、2つの版で含まれる仕事が違う。状態の JSON は、字下げの無い閉じ括弧と改行で
-/// 終わる（途中の閉じ括弧には必ず字下げがある）。
+/// 合図のファイルが書き終わっているか。時計は、名前が現れた時ではなく、ここで止める。
+/// 版によって、ファイルを作ってから中身を書くか、書き終えてから名前を替えるかが違うので、
+/// 名前が現れた時点では、含まれる仕事がそろわない。合図の JSON（レビューと状態）は、字下げの
+/// 無い閉じ括弧で終わる（状態は改行が続く。途中の閉じ括弧には必ず字下げがある）。
 fn ready_complete(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = fs::File::open(path) else {
         return false;
     };
-    let mut tail = [0u8; 3];
-    file.seek(SeekFrom::End(-3)).is_ok() && file.read_exact(&mut tail).is_ok() && &tail == b"\n}\n"
+    let Ok(len) = file.seek(SeekFrom::End(0)) else {
+        return false;
+    };
+    let mut buffer = [0u8; 3];
+    let take = len.min(3);
+    let tail = &mut buffer[..take as usize];
+    file.seek(SeekFrom::Start(len - take)).is_ok()
+        && file.read_exact(tail).is_ok()
+        && (tail.ends_with(b"\n}\n") || tail.ends_with(b"\n}"))
 }
 
 fn launch(args: &Args) -> Result<(), String> {
@@ -847,6 +855,11 @@ mod tests {
         .unwrap();
         assert!(!ready_complete(&path));
         fs::write(&path, "{\n  \"nodes\": []\n}\n").unwrap();
+        assert!(ready_complete(&path));
+        // レビューのファイルは、閉じ括弧の後に改行が無い。途中の閉じ括弧は合図にしない。
+        fs::write(&path, "{\n  \"model\": {\n    \"size_bytes\": 1\n  }").unwrap();
+        assert!(!ready_complete(&path));
+        fs::write(&path, "{\n  \"views\": []\n}").unwrap();
         assert!(ready_complete(&path));
     }
 

@@ -1,10 +1,10 @@
 {
   "feature_name": "shape-editing",
   "created_at": "2026-11-29T00:00:00Z",
-  "updated_at": "2026-12-01T00:00:00Z",
+  "updated_at": "2026-12-02T00:00:00Z",
   "language": "ja",
   "phase": "stage-a-implemented",
-  "release_gate": "段階A の実装と検証は済み。公開の判定は依頼者に戻している（使用メモリの値が同じ実行ファイルでも二つの山に分かれ、決まりどおりの比較では合否が定まらない組がある。配布物の大きさと重いモデルは未確認）。値は verification-a-lightness.md",
+  "release_gate": "段階A の実装と検証は済み。公開の判定は依頼者に戻している（使用メモリは 12/2 の測定では上限の中だが、12/1 には同じ実行ファイルでも二つの山に分かれ、決まりどおりの比較で合否が定まらない組があった。部品10万個の回転中の1コマは 16.7 ミリ秒の判定が定まらない。配布物の大きさは設定を変えて上限の中。重いモデルでの STL は未確認）。値は verification-a-lightness.md",
   "approvals": {
     "requirements": {
       "generated": true,

@@ -20,6 +20,7 @@ Apple Silicon（arm64）の Mac、macOS 27.2。自動操作は、リリースビ
 | `cargo build --release --locked` | 成功 |
 | `cargo deny --offline check licenses bans sources` | 通過。`Cargo.lock` は 0.1.0 から 0 行の差（外部のクレートを足していない） |
 | 自動操作 48 本（既存の 35 本は書き換えていない） | 48 本とも成功 |
+| 配布物の大きさ（L6。配布の自動の手順） | 3つとも上限の中（設定を変えて収めた。[軽さの記録](verification-a-lightness.md)） |
 
 そのあと3回の点検と直し（[1回目](verification-a-review.md)・[2回目](verification-a-review-2.md)・[3回目](verification-a-review-3.md)）をしました。最後の版は 2026-12-02 に、同じ確かめと最低版 Rust 1.95 の `cargo check` を流し、試験 1,131 件（ignored を含む）と自動操作 48 本がすべて成功しました（上の表は直しの前の値です）。
 
@@ -64,6 +65,5 @@ Apple Silicon（arm64）の Mac、macOS 27.2。自動操作は、リリースビ
 - Windows と Linux の実機の画面と操作。macOS でも、人の手のマウス・キー（実キーの Cmd+A・Cmd+G・F2 など）は確かめていません。
 - 3D プリンタでの出力と、スライサーで STL を開くこと（外部のソフトを使っていません）。
 - 重いモデル（156 MB）と、公開していない机の見本での値（素材が手元に無い）。L12 の判定はこのモデルで行う決まりなので、判定できていません。
-- 配布物の大きさ（L6）。手元では配布物を組み立てられず（ライセンスの一覧は配布の自動の手順が作る）、判定は配布の自動の手順に残っています。
 - 親と子を両方選んだときの印の動きと、基準が親の子のときの輪郭の見え方（[危険①の表](verification-a-selection.md)）。
 - スキンつきのモデルを使った付け替えの実機。名前の打ち直しの実機。

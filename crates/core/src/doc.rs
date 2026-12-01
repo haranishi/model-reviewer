@@ -41,6 +41,13 @@ pub struct DrawLook {
     pub tex: Option<TexId>,
 }
 
+/// 足した画像と貼り方の数の印（`Document::texture_mark`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureMark {
+    images: usize,
+    uses: usize,
+}
+
 /// 文書の部品1件（約200バイト）。名前は `Arc<str>` にして、表の作り直しで文字列を複製しない。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocNode {
@@ -339,6 +346,41 @@ impl Document {
         });
         self.held_image_bytes += len;
         Ok(id)
+    }
+
+    /// 足した画像と貼り方の数の印。`rollback_textures` に渡す。
+    pub fn texture_mark(&self) -> TextureMark {
+        TextureMark {
+            images: self.added_images.len(),
+            uses: self.added_tex_uses.len(),
+        }
+    }
+
+    /// 印の後に足した画像と貼り方を取り除き、保持バイト数を戻す。断った貼り付けが、文書の容量
+    /// （保持の上限 256 MiB）を使い続けないようにする。取り除く貼り方を指す描画が残っていたら
+    /// （編集が確定していたら）、何も変えずに偽を返す。
+    pub fn rollback_textures(&mut self, mark: TextureMark) -> bool {
+        if mark.images > self.added_images.len() || mark.uses > self.added_tex_uses.len() {
+            return false;
+        }
+        let first_use = (self.base.textures.uses.len() + mark.uses) as u32;
+        let first_image = (self.base.textures.images.len() + mark.images) as u32;
+        let use_kept = |tex: &TexUse| tex.image.is_none_or(|image| image.0 < first_image);
+        if self
+            .draws
+            .iter()
+            .any(|draw| draw.tex.is_some_and(|tex| tex.0 >= first_use))
+            || !self.added_tex_uses[..mark.uses].iter().all(use_kept)
+        {
+            return false;
+        }
+        for image in self.added_images.drain(mark.images..) {
+            if let ImageSource::Held(bytes) = &image.source {
+                self.held_image_bytes = self.held_image_bytes.saturating_sub(bytes.len() as u64);
+            }
+        }
+        self.added_tex_uses.truncate(mark.uses);
+        true
     }
 
     /// 文書に保持している画像のバイト数。ファイル内の範囲だけで参照する画像は含まない。

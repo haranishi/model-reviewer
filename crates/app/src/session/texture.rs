@@ -517,6 +517,9 @@ fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<
         };
         sizes.insert(root, world_size);
     }
+    // 断られたとき（1回分が取り消しの記録に入らないなど）は、ここで足した画像を文書から外す。
+    // 外さないと、成功した貼り付けが無くても保持の上限（256 MiB）が埋まっていく。
+    let mark = doc.texture_mark();
     let image_id = doc
         .try_add_image(image.bytes, image.mime)
         .map_err(|err| match err {
@@ -553,7 +556,16 @@ fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<
             tex.image = Some(image_id);
             Some(([1.0, 1.0, 1.0, draw.base_color[3]], Some(tex)))
         },
-    )?;
+    );
+    let applied = match applied {
+        Ok(applied) => applied,
+        Err(reason) => {
+            if let Some(doc) = session.doc.as_mut() {
+                doc.rollback_textures(mark);
+            }
+            return Err(reason.into());
+        }
+    };
     if !applied {
         session.status_text = "画像を貼りました".into();
     }
@@ -585,31 +597,41 @@ fn change_looks(
     change: impl Fn(&Document, &Draw, f32, NodeId) -> Option<([f32; 4], Option<TexUse>)>,
 ) -> Result<bool, &'static str> {
     let doc = session.doc.as_mut().ok_or(SELECT_PART)?;
+    // 確定できなかったときは、ここで足した貼り方を文書から外す。
+    let mark = doc.texture_mark();
     let mut edits = Vec::with_capacity(roots.len());
-    for &key in roots {
-        let id = doc.id_of(key).ok_or(CHANGED)?;
-        let before = doc.subtree_looks(key).map_err(|_| CHANGED)?;
-        let mut after = before.clone();
-        let mut at = 0;
-        for node in doc.subtree(id).map(NodeId) {
-            let k = scale(doc, node);
-            for slot in 0..doc.draws(node).len() {
-                let draw = doc.draws(node)[slot];
-                if let Some((base_color, use_)) = change(doc, &draw, k, id) {
-                    let tex = use_
-                        .map(|tex| doc.add_tex_use(tex))
-                        .transpose()
-                        .map_err(|_| "貼り方を文書に追加できませんでした")?;
-                    after[at] = DrawLook { base_color, tex };
+    let mut collect = || -> Result<(), &'static str> {
+        for &key in roots {
+            let id = doc.id_of(key).ok_or(CHANGED)?;
+            let before = doc.subtree_looks(key).map_err(|_| CHANGED)?;
+            let mut after = before.clone();
+            let mut at = 0;
+            for node in doc.subtree(id).map(NodeId) {
+                let k = scale(doc, node);
+                for slot in 0..doc.draws(node).len() {
+                    let draw = doc.draws(node)[slot];
+                    if let Some((base_color, use_)) = change(doc, &draw, k, id) {
+                        let tex = use_
+                            .map(|tex| doc.add_tex_use(tex))
+                            .transpose()
+                            .map_err(|_| "貼り方を文書に追加できませんでした")?;
+                        after[at] = DrawLook { base_color, tex };
+                    }
+                    at += 1;
                 }
-                at += 1;
+            }
+            if before != after {
+                edits.push(Edit::SetLooks { key, before, after });
             }
         }
-        if before != after {
-            edits.push(Edit::SetLooks { key, before, after });
-        }
+        Ok(())
+    };
+    if let Err(reason) = collect() {
+        doc.rollback_textures(mark);
+        return Err(reason);
     }
     if edits.is_empty() {
+        doc.rollback_textures(mark);
         return Ok(false);
     }
     let step = if let [only] = roots {
@@ -619,7 +641,12 @@ fn change_looks(
         let primary = session.selection.and_then(|id| doc.key(id));
         Step::new(label, edits, primary).with_selection(session.picked.keys(doc))
     };
-    let applied = edit::execute(session, step).ok_or("画像の変更を確定できませんでした")?;
+    let Some(applied) = edit::execute(session, step) else {
+        if let Some(doc) = session.doc.as_mut() {
+            doc.rollback_textures(mark);
+        }
+        return Err("画像の変更を確定できませんでした");
+    };
     if applied.retextured {
         session.scene_dirty.instances = true;
         session.pending_patches.clear();

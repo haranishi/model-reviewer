@@ -620,6 +620,35 @@ fn paste_rejects_invalid_files_and_full_budget() {
     }
 }
 
+/// 取り消しの記録に入らず断った貼り付けは、足した画像・貼り方・保持バイト数を文書に残さない。
+/// 残ると、成功した貼り付けが無いまま保持の上限（256 MiB）が埋まる。
+#[test]
+fn a_refused_paste_leaves_no_image_behind() {
+    use model_reviewer_core::history::History;
+    let mut s = cube();
+    s.history = History::with_limits(1, 1);
+    for _ in 0..3 {
+        s.apply(Command::PasteTexture(png("refused")));
+        CountingImages::default().finish(&mut s);
+        assert!(
+            s.status_text.contains("画像の変更を確定できませんでした"),
+            "{}",
+            s.status_text
+        );
+        let doc = s.doc.as_ref().unwrap();
+        assert_eq!(doc.held_image_bytes(), 0);
+        assert_eq!((doc.images().count(), doc.tex_uses().count()), (0, 0));
+        assert!(s.history.is_empty());
+    }
+    // 断った後も、ふつうの貼り付けはできる。画像は1枚だけ持つ。
+    s.history = History::default();
+    paste(&mut s, png("refused"));
+    let doc = s.doc.as_ref().unwrap();
+    assert_eq!((doc.images().count(), doc.tex_uses().count()), (1, 1));
+    assert!(doc.held_image_bytes() > 0);
+    assert!(selected_tex(&s).image.is_some());
+}
+
 #[test]
 fn paste_reuses_resident_image() {
     let mut s = cube();

@@ -917,6 +917,66 @@ fn applied_carries_the_selection_through_undo_and_redo() {
     assert_eq!(redone.selection, vec![NodeKey(7), NodeKey(4)]);
 }
 
+/// 多くの部品を1回分で動かしても、全体の境界は部品の境界の和と合う（境界の作り直しは1回分に
+/// 1回だけ）。途中で断られた1回分は、境界も元のまま。
+#[test]
+fn bounds_follow_a_step_that_moves_many_parts() {
+    fn union(doc: &Document) -> Aabb {
+        doc.nodes()
+            .iter()
+            .fold(Aabb::empty(), |bounds, node| bounds.union(node.world_aabb))
+    }
+    let mut world = World::new(family());
+    let start = world.doc.bounds();
+    assert_eq!(start, union(&world.doc));
+    let moved = |keys: &[u64], doc: &Document| -> Vec<Edit> {
+        keys.iter()
+            .map(|&key| {
+                let before = doc.node(doc.id_of(NodeKey(key)).unwrap()).unwrap().local;
+                Edit::SetLocal {
+                    key: NodeKey(key),
+                    before,
+                    after: shift(30.0 + key as f32) * before,
+                }
+            })
+            .collect()
+    };
+    let step = Step::new("移動", moved(&[2, 4, 7], &world.doc), Some(NodeKey(7)));
+    world
+        .history
+        .execute(step, &mut world.doc, &mut world.review)
+        .unwrap();
+    let after = world.doc.bounds();
+    assert_ne!(after, start);
+    assert_eq!(after, union(&world.doc));
+    world
+        .history
+        .undo(&mut world.doc, &mut world.review)
+        .unwrap();
+    assert_eq!(world.doc.bounds(), start);
+    world
+        .history
+        .redo(&mut world.doc, &mut world.review)
+        .unwrap();
+    assert_eq!(world.doc.bounds(), after);
+
+    let mut edits = moved(&[1, 5], &world.doc);
+    edits.push(Edit::SetLocal {
+        key: NodeKey(999),
+        before: Affine3A::IDENTITY,
+        after: shift(1.0),
+    });
+    let refused = Step::new("移動", edits, None);
+    assert!(
+        world
+            .history
+            .execute(refused, &mut world.doc, &mut world.review)
+            .is_err()
+    );
+    assert_eq!(world.doc.bounds(), after);
+    assert_eq!(world.doc.bounds(), union(&world.doc));
+}
+
 // ---- 性能（release で `cargo test --release -p model-reviewer-core --test history -- --ignored --nocapture`）
 
 type Specs = Vec<(Option<usize>, Affine3A, Vec<u32>)>;

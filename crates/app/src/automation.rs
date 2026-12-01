@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use model_reviewer_core::scene::{NodeId, SceneRead};
 use serde_json::{Value, json};
 
 use crate::command::{Command, LaunchArgs};
@@ -203,6 +204,14 @@ enum Op {
         path: PathStep,
         tolerance: f64,
     },
+    /// 部品を番号でまとめて選ぶ（`first` から `step` おきに `count` 個）。一覧の範囲選択と同じ
+    /// `Command::SelectRows` を積む。一覧は見えている行しか描かないので、重いモデルで多数を
+    /// 選ぶ測定に使う。
+    SelectParts {
+        first: u32,
+        count: u32,
+        step: u32,
+    },
     /// 状態の1か所（JSON ポインタ）が、手順に書いた値と同じこと。
     AssertValue {
         pointer: String,
@@ -235,6 +244,7 @@ impl Op {
             Self::Sample { .. } => "sample",
             Self::AssertState { .. } => "assert_state_equals",
             Self::AssertValue { .. } => "assert_state_value",
+            Self::SelectParts { .. } => "select_parts",
             Self::Quit => "quit",
         }
     }
@@ -787,6 +797,19 @@ impl Automation {
                 let actual = state::comparable(state_value(session));
                 let expected = state::comparable(expected);
                 values_match(&actual, &expected, tolerance, "$")?;
+                self.mark_ok();
+            }
+            Op::SelectParts { first, count, step } => {
+                let total = session.doc.as_ref().map_or(0, |doc| doc.node_count()) as u64;
+                let last = u64::from(first) + u64::from(count.saturating_sub(1)) * u64::from(step);
+                if count == 0 || last >= total {
+                    return Err(format!(
+                        "select_parts: 部品 {first}〜{last} が文書にありません（部品は {total} 個）"
+                    ));
+                }
+                let ids: Vec<NodeId> = (0..count).map(|i| NodeId(first + i * step)).collect();
+                let primary = NodeId(last as u32);
+                session.apply(Command::SelectRows { ids, primary });
                 self.mark_ok();
             }
             Op::AssertValue {

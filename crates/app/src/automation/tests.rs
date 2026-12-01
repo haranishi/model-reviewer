@@ -1350,3 +1350,38 @@ fn export_stl_parses_options() {
     assert!(parse(json!({"op": "export_stl"})).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn select_parts_parses_a_stride() {
+    let dir = scratch("parse-select-parts");
+    let script = dir.join("steps.json");
+    let out = dir.join("out");
+    let parse = |step: serde_json::Value| {
+        fs::write(&script, json!({"steps": [step]}).to_string()).unwrap();
+        load_script(&script, &out)
+    };
+    let run = parse(json!({"op": "select_parts", "first": 3, "count": 1000, "step": 97})).unwrap();
+    assert!(matches!(
+        run.steps[0].op,
+        Op::SelectParts {
+            first: 3,
+            count: 1000,
+            step: 97
+        }
+    ));
+    assert_eq!(run.steps[0].op.name(), "select_parts");
+    // 省略すると、部品 0 の1個。
+    let run = parse(json!({"op": "select_parts"})).unwrap();
+    assert!(matches!(
+        run.steps[0].op,
+        Op::SelectParts {
+            first: 0,
+            count: 1,
+            step: 1
+        }
+    ));
+    assert!(parse(json!({"op": "select_parts", "step": 0})).is_err());
+    assert!(parse(json!({"op": "select_parts", "first": -1})).is_err());
+    assert!(parse(json!({"op": "select_parts", "ids": [1, 2]})).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}

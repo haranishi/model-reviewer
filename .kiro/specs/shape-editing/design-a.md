@@ -28,7 +28,8 @@
 | 文書 | 内容 |
 |---|---|
 | [design-a-selection.md](design-a-selection.md) | 「選択は1つ」を前提にした箇所の一覧と直し方、3通りの確かめ方（危険①） |
-| [design-a-data.md](design-a-data.md) | 選択・履歴・文書・描画の型の約束、状態の書き出し、自動操作との互換 |
+| [design-a-data.md](design-a-data.md) | 選択・履歴・文書・描画の型の約束、状態の書き出し |
+| [design-a-automation.md](design-a-automation.md) | 自動操作に足す手順と、既存の手順との互換 |
 | [design-a-tree.md](design-a-tree.md) | まとめる・ばらす・親子の付け替え・名前・そろえる（危険④） |
 | [design-a-ui.md](design-a-ui.md) | クリックとドラッグの見分け（危険②）、一覧と右のパネル、角度と円の計測 |
 | [design-a-stl.md](design-a-stl.md) | STL の書き出し、単位と向き（危険③）、閉じた形の検査、小窓と結果 |

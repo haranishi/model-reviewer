@@ -62,6 +62,7 @@
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test guide`、実機で足した `guide-*` を流し、画像を開いて確かめる
   - _Boundary: `README.md`、`README.ja.md`、`docs/`、`app/e2e/guide-*.json`、`app/tests/guide.rs`_ ／ _Depends: T4、X2、Q1_ ／ _Requirements: 2.10, 2.11, 6.5_
 - [ ] 5.2 F2 検証と、軽さの判定（[design-a-lightness.md](design-a-lightness.md) の「段階A で足す測定」）
+  - 途中まで済み（2026-12-01）: 手順 `select_parts` と `heavy-multi`・`heavy-stl` を足した。全 1,070 件（`--include-ignored`）と自動操作 48 本（既存 35 本を含む）が成功。`heavy-multi` で 1,000 個の移動の確定が 301 ミリ秒かかると分かり、`core` で全体の境界の作り直しを1回分に1回へ減らして 1.2〜1.4 ミリ秒にした。受入条件の表は [verification-a-criteria.md](verification-a-criteria.md)。**残り**: 0.1.0 との5回ずつの比較、`verification-a.md`、`docs/measurements*.md`、`spec.json` の `phase`
   - 実機で、既存の 35 本と足した手順を全部流す。GPU の試験を `--include-ignored` で通す。`heavy-multi.json`・`heavy-stl.json`（新規）を足して測る
   - 同じ機械で同じ日に、`v0.1.0` と段階A を5回ずつ測り、`compare.py` で L1〜L5・L7〜L9 を判定する。L6 は M2 の判定、L12 と「1,000 個のドラッグ」は足した手順の値で判定する。**1つでも上限を越えたら、公開せず、値と選択肢を依頼者へ戻す**
   - STL を、見本・机の一式・部品10万個・重いモデルで書いて開き直し、三角形の数と外形を照らす。スライサーを1つ選んで開き、版を記録する

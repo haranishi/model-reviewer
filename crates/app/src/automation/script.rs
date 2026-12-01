@@ -310,6 +310,25 @@ fn parse_step(value: &Value) -> Result<Step, String> {
                 tolerance: parse_tolerance(map.get("tolerance"))?,
             }
         }
+        "select_parts" => {
+            reject_unknown(map, &["op", "timeout_secs", "first", "count", "step"])?;
+            let number = |name: &str, default: u32| match map.get(name) {
+                None => Ok(default),
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|number| u32::try_from(number).ok())
+                    .ok_or_else(|| format!("{name} は0以上の整数です")),
+            };
+            let step = number("step", 1)?;
+            if step == 0 {
+                return Err("step は1以上の整数です".to_owned());
+            }
+            Op::SelectParts {
+                first: number("first", 0)?,
+                count: number("count", 1)?,
+                step,
+            }
+        }
         "sample" => {
             reject_unknown(map, &["op", "timeout_secs", "label", "frames"])?;
             Op::Sample {

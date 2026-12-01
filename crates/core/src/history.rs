@@ -621,8 +621,14 @@ fn apply_step(
             for &back in order[..done].iter().rev() {
                 let _ = apply_edit(&mut step.edits[back], !forward, doc, review, &mut scratch);
             }
+            if !applied.touched.is_empty() || !scratch.touched.is_empty() {
+                doc.refresh_bounds();
+            }
             return Err(error);
         }
+    }
+    if !applied.touched.is_empty() {
+        doc.refresh_bounds();
     }
     Ok(applied)
 }
@@ -638,7 +644,8 @@ fn apply_edit(
     match edit {
         Edit::SetLocal { key, before, after } => {
             let target = if forward { *after } else { *before };
-            let range = doc.set_local(*key, target)?;
+            // 全体の境界は `apply_step` が最後に1回だけ作り直す。
+            let range = doc.set_local_keeping_bounds(*key, target)?;
             out.touched.push(range);
         }
         Edit::Insert { at, piece } => {

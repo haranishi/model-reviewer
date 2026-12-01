@@ -397,6 +397,19 @@ impl Document {
     /// `local` を置き換え、その部品と子孫の `world`・`world_aabb` と全体の境界を作り直す。
     /// 返すのは書き換えた番号の範囲（部分更新に使う）。有限でなければ何もせず `NonFinite`。
     pub fn set_local(&mut self, key: NodeKey, local: Affine3A) -> Result<Range<u32>, DocError> {
+        let range = self.set_local_keeping_bounds(key, local)?;
+        self.recompute_bounds();
+        Ok(range)
+    }
+
+    /// `set_local` から、全体の境界の作り直しだけを抜いたもの。全体の境界は部品の数に比例する
+    /// ので、1回分の操作で多くの部品を動かすときは、これを並べたあとに `refresh_bounds` を1回
+    /// 呼ぶ（1,000 個を1個ずつ作り直すと、部品10万個で 0.3 秒かかった）。
+    pub(crate) fn set_local_keeping_bounds(
+        &mut self,
+        key: NodeKey,
+        local: Affine3A,
+    ) -> Result<Range<u32>, DocError> {
         if !local.is_finite() {
             return Err(DocError::NonFinite);
         }
@@ -415,8 +428,12 @@ impl Document {
             node.world = world;
             node.world_aabb = aabb;
         }
-        self.recompute_bounds();
         Ok(id.0..end as u32)
+    }
+
+    /// `set_local_keeping_bounds` のあとで、全体の境界を作り直す。
+    pub(crate) fn refresh_bounds(&mut self) {
+        self.recompute_bounds();
     }
 
     /// 部品とその子孫の、描画の基本色（部品の順、その中は描画の順）。

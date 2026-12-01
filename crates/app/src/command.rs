@@ -8,6 +8,7 @@ use model_reviewer_core::scene::NodeId;
 
 use crate::keymap::{Action, Chord, Refusal};
 
+pub use model_reviewer_core::align::Anchor;
 pub use model_reviewer_core::camera::{Projection, ViewDir};
 pub use model_reviewer_core::gizmo::{Handle, Tool, Trs};
 pub use model_reviewer_core::section::{Axis, SectionPlane};
@@ -68,6 +69,13 @@ pub enum Command {
         node: NodeId,
         into: Option<NodeId>,
     },
+    /// ほかの部品の外形を、基準の部品の外形の同じ場所へ合わせる（2個以上を選んでいるとき）。
+    Align {
+        axis: Axis,
+        anchor: Anchor,
+    },
+    /// 選んだ部品それぞれの外形の下の端を、床の高さ（0）へ合わせる。
+    DropToFloor,
     SetVisible {
         node: NodeId,
         visible: bool,

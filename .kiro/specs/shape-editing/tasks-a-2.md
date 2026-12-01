@@ -2,7 +2,7 @@
 
 [tasks-a.md](tasks-a.md) の続き。進め方の約束と「共通4つ」は、そちらに書いたとおりである。
 
-- [ ] 3. まとめる・親子・名前・そろえる
+- [x] 3. まとめる・親子・名前・そろえる
 - [x] 3.1 T1 名前を変える（[design-a-tree.md](design-a-tree.md) の「名前」）
   - 済み（2026-12-01）: 全 922 件（`tree.rs` 2、`multi.rs` 1、`undo.rs` 1、`gltf/tests/export.rs` 1 を追加）。入力を始めると今の名前を全部選ぶ。F2 の合図は egui の一時の記憶で一覧へ渡す。境界の外で直したもの: 手順書 `docs/guide/09-shortcuts.md` のキーの表（1行足し、100 行に収めるため見出しの下の空行を詰めた）、`toolrail.rs` のヘルプの行の一覧（1行足した）
   - `Command::Rename`、行の上の入力欄（ダブルクリックと F2。Enter で確定、Esc で戻す。空は受け付けない）、キーの表、ヘルプ
@@ -21,7 +21,8 @@
   - 追加する試験: 単体は `app/tests/group.rs`（新規）に、まとめる → 取り消し → やり直し、ばらす、付け替え、断る条件の全部（断った後に文書が変わらない）、書きかけの注釈。`gltf/tests/export.rs` に `reparented_and_grouped_scene_reopens_within_1e_5` と `exporting_grouped_scene_twice_adds_nothing`。自動操作は `group-1.json`・`group-2.json`（新規）と `drag_widget_takes_a_target`
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test group`、`cargo test -p model-reviewer-gltf --test export`、実機で `group-1`・`group-2` と既存の `edit-3`・`desk-1`
   - _Boundary: `app/src/session/{tree,mod,edit}.rs`、`app/src/ui/{tree,ids,help}.rs`、`app/src/{app,command}.rs`、`app/src/keymap/actions.rs`、`app/src/automation*`、`app/e2e/`、`app/tests/`、`gltf/tests/export.rs`_ ／ _Depends: T1、T2_ ／ _Requirements: 2.3, 2.4, 4.1, 4.2, 4.3, 4.4, 4.8_
-- [ ] 3.4 T4 そろえる・床に置く（同じ文書の「そろえる」）
+- [x] 3.4 T4 そろえる・床に置く（同じ文書の「そろえる」）
+  - 済み（2026-12-01）: 全 959 件（`core/src/align.rs` 4、`app/tests/align.rs` 9。画面のボタンの試験も `align.rs` に入れた）。実機で `align-1` が成功（大きさの違う箱3つを、数値の欄で打った期待の位置と 1e-6 で照合）。設計へ足した点: 位置だけを変える、丸めの範囲の差は 0 にする、「床に置く」は「寸法」の見出しの行に重ねる（[design-a-tree.md](design-a-tree.md)）
   - `core::align`、`Command` の `Align`・`DropToFloor`、右のパネルの「そろえる」（9個のボタンと「床に置く」）
   - 追加する試験: 単体は `core/src/align.rs` の中に3つの場所 × 3つの軸と空の外形、`app/tests/align.rs`（新規）に1回分の履歴・基準が動かないこと・親子まじり。自動操作は `align-1.json`（新規）
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core align`、`cargo test -p model-reviewer --test align`、実機で `align-1`

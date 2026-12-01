@@ -9,6 +9,7 @@ use crate::command::{Command, PanelKind};
 use crate::keymap::Platform;
 use crate::session::Session;
 
+pub mod align;
 pub mod annotations;
 pub mod color;
 pub mod details;
@@ -167,7 +168,16 @@ fn parts_panel(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                 inspector::show(ui, &inspector_input(session), out);
                 if let Some(view) = dims.as_ref() {
                     separator(ui);
+                    // 「床に置く」は「寸法」の見出しの行の右に重ねる（高さを足さない）。
+                    let top_right = egui::pos2(ui.max_rect().right() - 8.0, ui.cursor().min.y);
                     dims::show(ui, view, out);
+                    let input = align_input(session);
+                    align::floor_button(ui, top_right, &input, out);
+                    // 「そろえる」は、複数を選んでいる間だけ。数値の欄が出ない分の場所に収まる。
+                    if input.picked > 1 {
+                        separator(ui);
+                        align::show(ui, &input, out);
+                    }
                 }
                 if let Some(view) = &color {
                     separator(ui);
@@ -184,6 +194,15 @@ fn parts_panel(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                     measure_panel::show(ui, &measure_panel_input(session), out);
                 }
             });
+    }
+}
+
+/// 「そろえる」と「床に置く」の入力。
+pub fn align_input(session: &Session) -> align::AlignInput {
+    align::AlignInput {
+        picked: session.picked_count(),
+        roots: session.selection_roots().len(),
+        locked: session.edits_locked(),
     }
 }
 

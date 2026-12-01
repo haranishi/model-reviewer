@@ -1,3 +1,4 @@
+pub mod align;
 pub mod bvh;
 pub mod camera;
 pub mod color;

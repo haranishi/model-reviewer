@@ -31,6 +31,7 @@ use crate::loader::{self, LoadEvent, LoadHandle, LoadHooks, LoadOptions, LoadPha
 use crate::metrics::Metrics;
 use crate::ui::ids;
 
+pub mod align;
 mod camera;
 pub mod color;
 mod dims;
@@ -595,6 +596,8 @@ impl Session {
             Command::Group => tree::group(self),
             Command::Ungroup => tree::ungroup(self),
             Command::MoveInto { node, into } => tree::move_into(self, node, into),
+            Command::Align { axis, anchor } => align::align(self, axis, anchor),
+            Command::DropToFloor => align::drop_to_floor(self),
             Command::SetVisible { node, visible } => {
                 if self.block_edit_if_locked() {
                     return;
@@ -1735,6 +1738,8 @@ fn interrupts_transform(cmd: &Command, transform: Option<&Transform>) -> bool {
         | Command::Group
         | Command::Ungroup
         | Command::MoveInto { .. }
+        | Command::Align { .. }
+        | Command::DropToFloor
         | Command::SetVisible { .. }
         | Command::HideSelected
         | Command::ShowAll

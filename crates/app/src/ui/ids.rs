@@ -115,6 +115,9 @@ pub const DIMS_Y: &str = "dims.y";
 pub const DIMS_Z: &str = "dims.z";
 pub const DIMS_D: &str = "dims.d";
 pub const DIMS_H: &str = "dims.h";
+// そろえる（ui::align）。9個のボタンは `align.<軸>.<場所>`（`align.x.min` など）。
+pub const ALIGN: &str = "align";
+pub const ALIGN_FLOOR: &str = "align.floor";
 // 状態欄の表示の単位（ui::status）。ファイルの単位は既存の `STATUS_UNIT`。
 pub const STATUS_DISPLAY_UNIT: &str = "status.display_unit";
 pub const STATUS_STL_UP: &str = "status.stl_up";

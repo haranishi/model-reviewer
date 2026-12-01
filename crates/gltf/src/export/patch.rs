@@ -33,8 +33,37 @@ fn refuse_shared(base: &Base<'_>, file: usize) -> Result<(), ExportError> {
     Ok(())
 }
 
+/// ほかのシーンの根であるノードに、新しく親を付けていないか。付けると、そのシーンは親のある
+/// ノードを根に持ち、そこから読んだ位置も変わる（元から親がある根は、そのまま通す）。
+fn refuse_parented_roots(base: &Base<'_>, scene: &ExportScene) -> Result<(), ExportError> {
+    let roots = &base.model.source.other_scene_roots;
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let mut had_parent = vec![false; base.node_count];
+    for children in &base.children {
+        for child in children {
+            if let Some(flag) = had_parent.get_mut(*child as usize) {
+                *flag = true;
+            }
+        }
+    }
+    for node in &scene.nodes {
+        if let (Some(file), Some(_)) = (node.file_index, node.parent)
+            && roots.binary_search(&file).is_ok()
+            && !had_parent.get(file as usize).copied().unwrap_or(false)
+        {
+            return Err(ExportError::InvalidScene(format!(
+                "ほかのシーンの根である部品（ノード {file}）に親を付けています"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportError> {
     let base = base::read(bytes, scene)?;
+    refuse_parented_roots(&base, scene)?;
     let shape = shape(&base, scene)?;
     let mut root = base.value.clone();
     let bin_start = base.container.bin.map_or(0, |bin| align4(bin.len() as u64));

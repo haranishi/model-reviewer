@@ -615,6 +615,14 @@ fn branches_shared_with_another_scene_keep_their_structure() {
     refused(&mut session, Command::DeleteSelected, reason);
     refused(&mut session, Command::DuplicateSelected, reason);
     refused(&mut session, Command::Group, reason);
+    // root は、ほかのシーンの根でもある。まとめ役の中へ入れると、そのシーンは親のある部品を
+    // 根に持つことになる（子の並びを変える部品は無いので、上の理由には当たらない）。
+    select(&mut session, &[root]);
+    refused(
+        &mut session,
+        Command::Group,
+        "「root」は、このファイルのほかのシーンの最上位の部品です",
+    );
     // 位置を変えるのは構造を変えない。
     let local = session.doc.as_ref().unwrap().nodes()[skewed as usize].local;
     session.apply(Command::Select(Some(NodeId(hand))));

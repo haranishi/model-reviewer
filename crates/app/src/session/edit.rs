@@ -653,6 +653,12 @@ pub(super) fn execute(session: &mut Session, step: Step) -> Option<Applied> {
         );
         return None;
     }
+    if let Some(name) = model_reviewer_core::reparent::other_scene_root_moved(doc, &step.edits) {
+        session.status_text = format!(
+            "「{name}」は、このファイルのほかのシーンの最上位の部品です。ほかの部品の中へ移すと、そのシーンでの位置が変わるため、できません"
+        );
+        return None;
+    }
     // 文書の表を作り直す編集の数（1回の操作に何個も入ることがある。ばらす対象が多いときなど）。
     let batch = step
         .edits

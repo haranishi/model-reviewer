@@ -141,6 +141,7 @@ fn assemble_with_sources(
         source: SourceFacts {
             fixed_parents: fixed_parents(root)?,
             other_scene_nodes: inspect::other_scene_nodes(root),
+            other_scene_roots: inspect::other_scene_roots(root),
             payload_nodes: opened.payload_nodes.clone(),
         },
     };

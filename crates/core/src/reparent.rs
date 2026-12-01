@@ -136,6 +136,29 @@ pub fn shared_parent_touched(doc: &Document, edits: &[Edit]) -> Option<Arc<str>>
     })
 }
 
+/// 付け替えが、ほかのシーンの根である部品に親を付けるなら、その部品の名前。そのシーンは、親の
+/// あるノードを根として持つことになり（glTF の決まりに反する）、移した後の `local` をそのまま
+/// 読むので位置もずれる。最上位の中での並べ替えは親を付けないので通す。ファイルにある部品
+/// そのものだけを見る（写しは新しいノードとして書き出すので、ほかのシーンの根ではない）。
+pub fn other_scene_root_moved(doc: &Document, edits: &[Edit]) -> Option<Arc<str>> {
+    let roots = &doc.base().source.other_scene_roots;
+    if roots.is_empty() {
+        return None;
+    }
+    edits.iter().find_map(|edit| match edit {
+        Edit::MoveNodes { to, moved } if to.parent.is_some() => moved.iter().find_map(|moved| {
+            let id = doc.id_of(moved.key)?;
+            let file = doc.file_index(id)?;
+            // もともと親がある部品は、ここで親を付けるわけではない。
+            if moved.from_parent.is_some() || roots.binary_search(&file).is_err() {
+                return None;
+            }
+            Some(Arc::clone(&doc.node(id)?.name))
+        }),
+        _ => None,
+    })
+}
+
 /// `from`（その部品自身を含む）から上へたどって、最初に当たる「親を替えられないノード」。
 /// その下の部品は、この祖先の動き（骨の姿勢・アニメーション）を継ぐ。付け替えの前後でこれが
 /// 同じなら、継ぐ動きは変わらない（間の部品は動かず、移した後の `local` が差を打ち消す）。

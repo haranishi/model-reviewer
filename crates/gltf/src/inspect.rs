@@ -544,6 +544,24 @@ pub(crate) fn other_scene_nodes(root: &Root) -> Vec<u32> {
         .collect()
 }
 
+/// 読み込みが使うシーンのほかのシーンの根（昇順、重複なし）。シーンが1つ以下なら空。
+pub(crate) fn other_scene_roots(root: &Root) -> Vec<u32> {
+    if root.scenes.len() < 2 {
+        return Vec::new();
+    }
+    let used = root.scene.map(|index| index.value()).unwrap_or(0);
+    let mut roots: Vec<u32> = root
+        .scenes
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != used)
+        .flat_map(|(_, scene)| scene.nodes.iter().map(|node| node.value() as u32))
+        .collect();
+    roots.sort_unstable();
+    roots.dedup();
+    roots
+}
+
 pub(crate) fn scene_roots(root: &Root) -> Result<Vec<usize>, LoadError> {
     if root.scenes.is_empty() {
         let mut parents = vec![0u32; root.nodes.len()];

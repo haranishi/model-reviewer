@@ -750,6 +750,18 @@ fn structure_changes_under_a_node_another_scene_uses_are_refused() {
     );
     insert(&mut scene, at, vec![shape]);
     refused(&scene, "add");
+    // 根に親を付ける: root をまとめ役の中へ入れる。シーン1は root を根として指したままなので、
+    // 親のあるノードが根になる（子の並びを変えたノードは無く、上の確かめには当たらない）。
+    assert_eq!(model.source.other_scene_roots, vec![ROOT, ORPHAN]);
+    let mut scene = scene_of(&model);
+    let root = position(&scene, ROOT);
+    insert(
+        &mut scene,
+        root,
+        vec![added_node(None, "まとめ", Affine3A::IDENTITY, vec![])],
+    );
+    scene.nodes[root + 1].parent = Some(root as u32);
+    refused(&scene, "parent a root");
     // 位置と名前だけの変更は書ける（ノードを共有する以上、ほかのシーンにも同じ変更が現れる）。
     let mut scene = scene_of(&model);
     let hand = position(&scene, HAND);

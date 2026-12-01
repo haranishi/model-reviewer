@@ -356,6 +356,25 @@ fn reachable(root: &Value, scene: &Value) -> Vec<u64> {
         .collect()
 }
 
+/// ノードごとの「どれかのノードの子か」。
+fn parented(root: &Value) -> Vec<bool> {
+    let empty = Vec::new();
+    let nodes = root
+        .get("nodes")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let mut flags = vec![false; nodes.len()];
+    for node in nodes {
+        let children = node.get("children").and_then(Value::as_array);
+        for child in children.into_iter().flatten().filter_map(Value::as_u64) {
+            if let Some(flag) = flags.get_mut(child as usize) {
+                *flag = true;
+            }
+        }
+    }
+    flags
+}
+
 /// 2. シーン。読み込みが使うシーンの根だけが変わり、ほかのシーンは等しい。
 fn check_scenes(
     old: &Value,
@@ -385,6 +404,20 @@ fn check_scenes(
             .unwrap_or(&empty);
         if old_scenes.len() != new_scenes.len() {
             return Err(fail("シーンの数が違います".to_owned()));
+        }
+        // どのシーンの根にも、新しく親が付いていないこと（シーンの項目と届く部品が同じでも、
+        // 根が別の部品の子になれば、そのシーンでの位置が変わる）。元から親がある根は数えない。
+        let (old_parented, new_parented) = (parented(old), parented(new));
+        for (index, scene) in new_scenes.iter().enumerate() {
+            let roots = scene.get("nodes").and_then(Value::as_array);
+            for root in roots.into_iter().flatten().filter_map(Value::as_u64) {
+                let has = |flags: &[bool]| flags.get(root as usize).copied().unwrap_or(false);
+                if has(&new_parented) && !has(&old_parented) {
+                    return Err(fail(format!(
+                        "シーン {index} の根（ノード {root}）に親が付いています"
+                    )));
+                }
+            }
         }
         for (index, (old_scene, new_scene)) in old_scenes.iter().zip(new_scenes).enumerate() {
             if index != base.scene_index {

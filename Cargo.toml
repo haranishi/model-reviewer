@@ -56,3 +56,8 @@ egui_kittest = { version = "0.37.0", default-features = false, features = [
     "wgpu",
     "snapshot",
 ] }
+
+# クレートごとに1つの単位で機械語にして、実行ファイルを小さくする。配布物の大きさには段階ごとの
+# 上限（0.1.0 の配布物の倍率）があり、`scripts/release/package.py` が超えると失敗にする。
+[profile.release]
+codegen-units = 1

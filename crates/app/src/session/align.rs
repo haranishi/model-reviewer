@@ -1,6 +1,9 @@
 //! そろえる・床に置く。移動量は `core::align` が外形から決め、ここは根ごとの `SetLocal` を
 //! 並べた履歴の1回分にする。
 //!
+//! 外形は頂点から求める（`Document::subtree_exact_bounds`）。部品の箱を回した箱で合わせると、
+//! 回した部品が床から浮く。
+//!
 //! 約束: 動かすのは位置だけ。`local` の回転と大きさの成分は1ビットも変えない。
 //! 基準の部品（を含む根）は動かさない。どれも動かないときは、履歴に積まない。
 
@@ -112,13 +115,16 @@ pub(super) fn align(session: &mut Session, axis: Axis, anchor: Anchor) {
                 .find(|root| doc.subtree(*root).contains(&id.0))
         })
         .unwrap_or(roots[0]);
-    let base_bounds = doc.subtree_bounds(base);
+    let base_bounds = doc.subtree_exact_bounds(base);
     if base_bounds.is_empty() {
         session.status_text = BASE_HAS_NO_SHAPE.to_owned();
         return;
     }
     let others: Vec<NodeId> = roots.iter().copied().filter(|root| *root != base).collect();
-    let bounds: Vec<_> = others.iter().map(|id| doc.subtree_bounds(*id)).collect();
+    let bounds: Vec<_> = others
+        .iter()
+        .map(|id| doc.subtree_exact_bounds(*id))
+        .collect();
     let offsets = align::align_offsets(base_bounds, &bounds, axis, anchor);
     let Some(edits) = edits_for(doc, &others, &offsets) else {
         session.status_text = PARENT_HAS_NO_SIZE.to_owned();
@@ -158,7 +164,10 @@ pub(super) fn drop_to_floor(session: &mut Session) {
         session.status_text = "床に置く部品を選んでください".to_owned();
         return;
     }
-    let bounds: Vec<_> = roots.iter().map(|id| doc.subtree_bounds(*id)).collect();
+    let bounds: Vec<_> = roots
+        .iter()
+        .map(|id| doc.subtree_exact_bounds(*id))
+        .collect();
     if bounds.iter().all(|bounds| bounds.is_empty()) {
         session.status_text = NOTHING_TO_DROP.to_owned();
         return;

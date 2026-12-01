@@ -70,8 +70,22 @@ fn picked(session: &Session) -> Vec<u32> {
     session.picked_sorted().iter().map(|id| id.0).collect()
 }
 
+/// 頂点から求めた、部品と子孫の外形（部品の箱を回した箱ではない。回した部品では違う値になる）。
 fn bounds(session: &Session, id: u32) -> Aabb {
-    session.doc.as_ref().unwrap().subtree_bounds(NodeId(id))
+    use model_reviewer_core::scene::SceneRead;
+    let doc = session.doc.as_ref().unwrap();
+    let mut out = Aabb::empty();
+    for index in doc.subtree(NodeId(id)) {
+        let world = doc.node(NodeId(index)).unwrap().world;
+        for draw in doc.draws(NodeId(index)) {
+            for vertex in &doc.primitive(draw.prim).unwrap().vertices {
+                let point = world.transform_point3(glam::Vec3::from_array(vertex.position));
+                out.min = out.min.min(point);
+                out.max = out.max.max(point);
+            }
+        }
+    }
+    out
 }
 
 fn local(session: &Session, id: u32) -> Affine3A {
@@ -299,6 +313,42 @@ fn drop_to_floor_puts_each_root_on_the_floor() {
 }
 
 /// lamp をまとめてから外へ出し、形を持たない空の部品「まとめ」を作る。返すのは、その番号。
+/// 回した部品は、外形の箱の角ではなく、本当の頂点の端で合わせる。
+#[test]
+fn rotated_parts_meet_the_floor_and_the_base_at_their_vertices() {
+    use model_reviewer_core::gizmo::decompose;
+    let mut session = sample_session();
+    // 車輪（円柱）を斜めに倒して持ち上げる。箱を回した箱の下の端は、頂点の下の端より低い。
+    select(&mut session, &[3]);
+    let mut trs = decompose(&local(&session, 3)).unwrap();
+    let tilt = glam::Quat::from_euler(glam::EulerRot::XYZ, 0.5, 0.4, 0.6);
+    trs.rotation = tilt * trs.rotation;
+    trs.translation.y += 2.0;
+    session.apply(Command::CommitLocal(trs));
+    let loose = session.doc.as_ref().unwrap().subtree_bounds(NodeId(3));
+    assert!(
+        bounds(&session, 3).min.y - loose.min.y > 1.0e-3,
+        "試験の前提: 箱の端と頂点の端が違う"
+    );
+    session.apply(Command::DropToFloor);
+    let low = bounds(&session, 3).min.y;
+    assert!(low.abs() <= 1.0e-5, "下の端は {low}");
+    session.apply(Command::DropToFloor);
+    assert_eq!(session.status_text, ALREADY_ON_FLOOR);
+
+    // そろえる: 回した車輪の奥の端を、板（基準）の奥の端へ。
+    select(&mut session, &[3, 1]);
+    for _ in 0..2 {
+        session.apply(Command::Align {
+            axis: Axis::Z,
+            anchor: Anchor::Min,
+        });
+        let (wheel, plate) = (bounds(&session, 3).min.z, bounds(&session, 1).min.z);
+        assert!(close(wheel, plate), "{wheel} {plate}");
+    }
+    assert_eq!(session.status_text, ALREADY_ALIGNED);
+}
+
 fn with_empty_part(session: &mut Session) -> u32 {
     select(session, &[11]);
     session.apply(Command::Group);

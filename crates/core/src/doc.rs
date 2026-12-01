@@ -394,6 +394,36 @@ impl Document {
             .fold(Aabb::empty(), |bounds, node| bounds.union(node.world_aabb))
     }
 
+    /// 部品と子孫の、頂点から求めたワールドの外形。`subtree_bounds` は部品ごとの箱を回した箱の
+    /// 和なので、回した部品では本当の端より外へ出る（「床に置く」「そろえる」が、存在しない角を
+    /// 合わせて、部品が浮く）。軸に沿って置いた部品は箱が正確なので、頂点を読まない。
+    pub fn subtree_exact_bounds(&self, id: NodeId) -> Aabb {
+        let range = self.subtree(id);
+        let mut bounds = Aabb::empty();
+        for node in &self.nodes[range.start as usize..range.end as usize] {
+            let m = node.world.matrix3;
+            // どの列も成分が1つだけなら、箱の角は箱の角へ移る。
+            let axis_aligned = [m.x_axis, m.y_axis, m.z_axis]
+                .iter()
+                .all(|col| col.to_array().iter().filter(|v| **v != 0.0).count() <= 1);
+            if axis_aligned || node.world_aabb.is_empty() {
+                bounds = bounds.union(node.world_aabb);
+                continue;
+            }
+            let draws = &self.draws[node.draws.start as usize..node.draws.end as usize];
+            for prim in draws.iter().filter_map(|draw| self.primitive(draw.prim)) {
+                for vertex in &prim.vertices {
+                    let point = node
+                        .world
+                        .transform_point3(glam::Vec3::from_array(vertex.position));
+                    bounds.min = bounds.min.min(point);
+                    bounds.max = bounds.max.max(point);
+                }
+            }
+        }
+        bounds
+    }
+
     /// `local` を置き換え、その部品と子孫の `world`・`world_aabb` と全体の境界を作り直す。
     /// 返すのは書き換えた番号の範囲（部分更新に使う）。有限でなければ何もせず `NonFinite`。
     pub fn set_local(&mut self, key: NodeKey, local: Affine3A) -> Result<Range<u32>, DocError> {

@@ -1351,6 +1351,41 @@ fn export_stl_parses_options() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// 状態をファイルへ流す書き出しは、木を作って書いたものとバイト単位で同じ（文書なし、形状を
+/// 持つ部品と持たない部品、名前の無い部品、選択と計測のある状態）。
+#[test]
+fn streamed_state_matches_the_tree_byte_for_byte() {
+    use crate::command::{Command, ShapeKind};
+    let dir = scratch("state-stream");
+    let check = |session: &Session, name: &str| {
+        let tree = dir.join(format!("{name}-tree.json"));
+        let stream = dir.join(format!("{name}-stream.json"));
+        super::write_json(&tree, &state_value(session)).unwrap();
+        super::write_state(&stream, session).unwrap();
+        let (tree, stream) = (fs::read(tree).unwrap(), fs::read(stream).unwrap());
+        assert!(tree == stream, "{name}: 書いたバイト列が違う");
+        assert!(tree.ends_with(b"}\n"));
+    };
+    let mut session = Session::default();
+    check(&session, "empty");
+    session.apply(Command::NewDocument);
+    check(&session, "new");
+    session.apply(Command::AddShape(ShapeKind::Cube));
+    session.apply(Command::AddShape(ShapeKind::Plane));
+    session.apply(Command::AddShape(ShapeKind::Cylinder));
+    session.apply(Command::SelectRows {
+        ids: vec![
+            model_reviewer_core::scene::NodeId(0),
+            model_reviewer_core::scene::NodeId(2),
+        ],
+        primary: model_reviewer_core::scene::NodeId(2),
+    });
+    check(&session, "shapes");
+    session.apply(Command::Group);
+    check(&session, "grouped");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn select_parts_parses_a_stride() {
     let dir = scratch("parse-select-parts");

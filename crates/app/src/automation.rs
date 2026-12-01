@@ -35,7 +35,9 @@ mod script;
 mod state;
 
 use script::load_script;
-use state::{elapsed_ms, format_secs, save_png, state_value, values_match, write_json};
+use state::{
+    elapsed_ms, format_secs, save_png, state_value, values_match, write_json, write_state,
+};
 
 #[cfg(test)]
 mod tests;
@@ -785,7 +787,7 @@ impl Automation {
             }
             Op::DumpState(path) => {
                 let resolved = self.resolve(&path)?;
-                write_json(&resolved, &state_value(session))?;
+                write_state(&resolved, session)?;
                 self.mark_ok();
             }
             Op::AssertState { path, tolerance } => {

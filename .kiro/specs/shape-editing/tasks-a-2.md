@@ -54,15 +54,16 @@
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core measure`、`cargo test -p model-reviewer --test measure --test measure_panel --test measure_view`、実機で `measure-2` と既存の `measure-1`・`inspect-1`
   - _Boundary: `core/src/measure.rs`、`app/src/session/{measure,pick,mod}.rs`、`app/src/ui/{measure_panel,measure_view,viewport,status,ids}.rs`、`app/src/command.rs`、`app/src/automation/state.rs`、`app/e2e/`、`app/tests/`_ ／ _Depends: C0_ ／ _Requirements: 6.1, 6.2, 6.3, 6.4_
 
-- [ ] 5. 仕上げ
+- [x] 5. 仕上げ
 - [x] 5.1 F1 文書（[design-a-testing.md](design-a-testing.md) の「文書」）
   - 済み（2026-12-01）: 全 998 件（`guide.rs` 6）。実機で `guide-13-multi`・`guide-14-stl-out` が成功し、4枚の画像を開いて確かめた。計測の章は文だけを足した（`guide-03-measure.json` は既存の手順で、書き換えない）。`docs/verify.md` が 100 行を越えたので、画像の素材の節を `docs/verify-textures.md` へ分けた。**足した4枚の画像は縮小と256色への変換をしていない**（`ffmpeg` が使えなかった。2560×1600、1枚 0.7〜1.3 MB）
   - README（日本語と英語）の「できること」「制限」、手順書の章「まとめて選ぶ・まとめる」「STL で渡す」と計測の章、`docs/verify.md`・`docs/roadmap.md`。円の計測が「クリックした3点から計算した値」であることを書く。画像は自動操作で撮る
   - 追加する試験: `app/tests/guide.rs`（手順書の章と画像の対応）に足した章を入れる。手順は `guide-13-multi.json`・`guide-14-stl-out.json`（新規）
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test guide`、実機で足した `guide-*` を流し、画像を開いて確かめる
   - _Boundary: `README.md`、`README.ja.md`、`docs/`、`app/e2e/guide-*.json`、`app/tests/guide.rs`_ ／ _Depends: T4、X2、Q1_ ／ _Requirements: 2.10, 2.11, 6.5_
-- [ ] 5.2 F2 検証と、軽さの判定（[design-a-lightness.md](design-a-lightness.md) の「段階A で足す測定」）
-  - 途中まで済み（2026-12-01）: 手順 `select_parts` と `heavy-multi`・`heavy-stl` を足した。全 1,070 件（`--include-ignored`）と自動操作 48 本（既存 35 本を含む）が成功。`heavy-multi` で 1,000 個の移動の確定が 301 ミリ秒かかると分かり、`core` で全体の境界の作り直しを1回分に1回へ減らして 1.2〜1.4 ミリ秒にした。受入条件の表は [verification-a-criteria.md](verification-a-criteria.md)。**残り**: 0.1.0 との5回ずつの比較、`verification-a.md`、`docs/measurements*.md`、`spec.json` の `phase`
+- [x] 5.2 F2 検証と、軽さの判定（[design-a-lightness.md](design-a-lightness.md) の「段階A で足す測定」）
+  - 済み（2026-12-01）。**公開の判定は依頼者へ戻した**（理由は次の行）。手順 `select_parts` と `heavy-multi`・`heavy-stl` を足し、自動操作 48 本（既存 35 本を含む）と `--include-ignored` の全試験が成功。検証で見つけた2点を直した: 1,000 個の移動の確定（301 → 1.6 ミリ秒。全体の境界を1回分に1回だけ作り直す）、部品10万個の状態の書き出し（141〜185 → 24〜27 ミリ秒。部品の一覧を木を作らずに流す）。記録は [verification-a.md](verification-a.md) と、その3つの分冊
+  - 判定の結果: 時間の比（L の起動・初回表示・1コマ・編集）は交互に測って全項目が 1.10 倍の中。足した測定も上限の中（1,000 個のドラッグ 14.2／13.7 ミリ秒、転送 0 バイト、編集 22 ミリ秒以下）。**定まらなかったもの**: 使用メモリ（同じ実行ファイルでも約 121 MiB 離れた二つの山に分かれ、同じ山どうしでは 1.00〜1.04 倍）、部品10万個の回転中の1コマの「16.7 ミリ秒未満」（夜の組では 0.1.0 も 25.7 ミリ秒で越えた）。**未確認**: L6（配布物）、L12（重いモデル）、スライサー。道具は `compare.py` ではなく `measure compare`（Rust）
   - 実機で、既存の 35 本と足した手順を全部流す。GPU の試験を `--include-ignored` で通す。`heavy-multi.json`・`heavy-stl.json`（新規）を足して測る
   - 同じ機械で同じ日に、`v0.1.0` と段階A を5回ずつ測り、`compare.py` で L1〜L5・L7〜L9 を判定する。L6 は M2 の判定、L12 と「1,000 個のドラッグ」は足した手順の値で判定する。**1つでも上限を越えたら、公開せず、値と選択肢を依頼者へ戻す**
   - STL を、見本・机の一式・部品10万個・重いモデルで書いて開き直し、三角形の数と外形を照らす。スライサーを1つ選んで開き、版を記録する

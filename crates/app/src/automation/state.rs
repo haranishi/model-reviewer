@@ -14,6 +14,161 @@ use crate::keymap::store::StoreSource;
 use crate::session::{Session, keymove};
 
 pub(in crate::automation) fn state_value(session: &Session) -> Value {
+    state_root(session, true)
+}
+
+/// 部品1つの、状態に書く値。`Value` の木（照合に使う）と、ファイルへ流す書き出しの両方が使う。
+struct NodeRow<'a> {
+    name: &'a str,
+    local: [f32; 12],
+    parent: Option<u32>,
+    triangles: u64,
+    extent: Option<glam::Vec3>,
+    volume: Option<f64>,
+    closed: bool,
+}
+
+impl NodeRow<'_> {
+    fn value(&self) -> Value {
+        json!({
+            "name": self.name,
+            "local": self.local.iter().map(|v| f64::from(*v)).collect::<Vec<_>>(),
+            "parent": self.parent,
+            "triangles": self.triangles,
+            "extent": self.extent.map(vec3_json),
+            "volume": self.volume,
+            "closed": self.closed,
+            "features": [],
+        })
+    }
+
+    /// `value` を `serde_json` の整形（字下げ2つ、項目は名前の順）で書いたものと同じバイト列を、
+    /// 木を作らずに書く。部品の並びは根の1段下なので、字下げは4つから始まる。
+    fn write(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        fn number(out: &mut impl std::io::Write, value: f32) -> std::io::Result<()> {
+            serde_json::to_writer(out, &f64::from(value)).map_err(std::io::Error::other)
+        }
+        fn list(out: &mut impl std::io::Write, values: &[f32]) -> std::io::Result<()> {
+            out.write_all(b"[\n")?;
+            for (index, value) in values.iter().enumerate() {
+                out.write_all(if index == 0 {
+                    b"        "
+                } else {
+                    b",\n        "
+                })?;
+                number(out, *value)?;
+            }
+            out.write_all(b"\n      ]")
+        }
+        write!(
+            out,
+            "    {{\n      \"closed\": {},\n      \"extent\": ",
+            self.closed
+        )?;
+        match self.extent {
+            Some(extent) => list(out, &extent.to_array())?,
+            None => out.write_all(b"null")?,
+        }
+        out.write_all(b",\n      \"features\": [],\n      \"local\": ")?;
+        list(out, &self.local)?;
+        out.write_all(b",\n      \"name\": ")?;
+        serde_json::to_writer(&mut *out, &self.name).map_err(std::io::Error::other)?;
+        out.write_all(b",\n      \"parent\": ")?;
+        serde_json::to_writer(&mut *out, &self.parent).map_err(std::io::Error::other)?;
+        write!(
+            out,
+            ",\n      \"triangles\": {},\n      \"volume\": ",
+            self.triangles
+        )?;
+        serde_json::to_writer(&mut *out, &self.volume).map_err(std::io::Error::other)?;
+        out.write_all(b"\n    }")
+    }
+}
+
+/// 部品を番号の順に、状態に書く値にして渡す。閉じた形の検査は、同じ描画の並びを持つ部品を
+/// 1回だけ行う（控えはこの呼び出しの間だけ持つ）。
+fn for_each_node(session: &Session, mut each: impl FnMut(NodeRow<'_>)) {
+    let Some(doc) = session.doc.as_ref() else {
+        return;
+    };
+    let mut shells: HashMap<Vec<u32>, ShellReport> = HashMap::new();
+    for (index, node) in doc.nodes().iter().enumerate() {
+        let draws = doc.draws(NodeId(index as u32));
+        let key: Vec<u32> = draws.iter().map(|draw| draw.prim.0).collect();
+        let shell = (!key.is_empty()).then(|| {
+            *shells.entry(key).or_insert_with(|| {
+                let prims: Vec<&Primitive> = draws
+                    .iter()
+                    .filter_map(|draw| doc.primitive(draw.prim))
+                    .collect();
+                let inspected = session.metrics.state_inspections.get();
+                session.metrics.state_inspections.set(inspected + 1);
+                solid::inspect(&prims, solid::DEFAULT_BUDGET)
+            })
+        });
+        // 体積は部品の中の座標の値に、置き方の倍率（行列式の絶対値）を掛ける。
+        let scale = f64::from(node.world.matrix3.determinant().abs());
+        let size = node.world_aabb.max - node.world_aabb.min;
+        each(NodeRow {
+            name: node.name.as_ref(),
+            local: node.local.to_cols_array(),
+            parent: node.parent.map(|parent| parent.0),
+            triangles: shell.map_or(0, |shell| shell.triangles),
+            extent: (shell.is_some() && !node.world_aabb.is_empty()).then_some(size),
+            volume: shell
+                .and_then(|shell| shell.volume)
+                .map(|volume| volume * scale),
+            closed: shell.is_some_and(|shell| shell.is_closed()),
+        });
+    }
+}
+
+/// 状態をファイルへ書く。`write_json(path, &state_value(session))` と同じバイト列を、部品の
+/// 一覧だけ木を作らずに流す（部品10万個で、木は 200 MB を越え、起動時間の測定の合図を遅くした）。
+pub(in crate::automation) fn write_state(path: &Path, session: &Session) -> Result<(), String> {
+    use std::io::Write as _;
+    // 部品の一覧の場所に置く目印。制御文字は JSON の文字列の中で必ず `\u0001` と書かれるので、
+    // 名前や注釈の本文とは重ならない。
+    const MARK: &str = "\u{1}nodes\u{1}";
+    let mut root = state_root(session, false);
+    root["nodes"] = Value::String(MARK.to_owned());
+    let text = serde_json::to_string_pretty(&root)
+        .map_err(|err| format!("JSONにできませんでした: {err}"))?;
+    let needle = format!("\"nodes\": {}", Value::String(MARK.to_owned()));
+    let Some((head, tail)) = text.split_once(&needle) else {
+        return write_json(path, &state_value(session));
+    };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| format!("フォルダを作れませんでした: {err}"))?;
+    }
+    let failed = |err: std::io::Error| format!("ファイルを書けませんでした: {err}");
+    let file = fs::File::create(path).map_err(failed)?;
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
+    let mut body = || -> std::io::Result<()> {
+        out.write_all(head.as_bytes())?;
+        out.write_all(b"\"nodes\": [")?;
+        let mut count = 0_u64;
+        let mut result = Ok(());
+        for_each_node(session, |row| {
+            if result.is_ok() {
+                result = out
+                    .write_all(if count == 0 { b"\n" } else { b",\n" })
+                    .and_then(|()| row.write(&mut out));
+                count += 1;
+            }
+        });
+        result?;
+        out.write_all(if count == 0 { b"]" } else { b"\n  ]" })?;
+        out.write_all(tail.as_bytes())?;
+        out.write_all(b"\n")?;
+        out.flush()
+    };
+    body().map_err(failed)
+}
+
+fn state_root(session: &Session, with_nodes: bool) -> Value {
     let (texture_count, texture_failures) = session.texture_counts();
     let hidden = session.review.as_ref().map(|review| {
         review
@@ -50,42 +205,10 @@ pub(in crate::automation) fn state_value(session: &Session) -> Value {
             })
             .collect::<Vec<_>>()
     });
-    let nodes = session.doc.as_ref().map(|doc| {
-        // 閉じた形の検査は、同じ描画の並びを持つ部品を1回だけ行う。控えはこの書き出しの間だけ持つ。
-        let mut shells: HashMap<Vec<u32>, ShellReport> = HashMap::new();
-        doc.nodes()
-            .iter()
-            .enumerate()
-            .map(|(index, node)| {
-                let draws = doc.draws(NodeId(index as u32));
-                let key: Vec<u32> = draws.iter().map(|draw| draw.prim.0).collect();
-                let shell = (!key.is_empty()).then(|| {
-                    *shells.entry(key).or_insert_with(|| {
-                        let prims: Vec<&Primitive> = draws
-                            .iter()
-                            .filter_map(|draw| doc.primitive(draw.prim))
-                            .collect();
-                        let inspected = session.metrics.state_inspections.get();
-                        session.metrics.state_inspections.set(inspected + 1);
-                        solid::inspect(&prims, solid::DEFAULT_BUDGET)
-                    })
-                });
-                // 体積は部品の中の座標の値に、置き方の倍率（行列式の絶対値）を掛ける。
-                let scale = f64::from(node.world.matrix3.determinant().abs());
-                let size = node.world_aabb.max - node.world_aabb.min;
-                json!({
-                    "name": node.name.as_ref(),
-                    "local": affine_json(&node.local),
-                    "parent": node.parent.map(|parent| parent.0),
-                    "triangles": shell.map_or(0, |shell| shell.triangles),
-                    "extent": (shell.is_some() && !node.world_aabb.is_empty()).then(|| vec3_json(size)),
-                    "volume": shell.and_then(|shell| shell.volume).map(|volume| volume * scale),
-                    "closed": shell.is_some_and(|shell| shell.is_closed()),
-                    "features": [],
-                })
-            })
-            .collect::<Vec<_>>()
-    });
+    let mut nodes = Vec::new();
+    if with_nodes {
+        for_each_node(session, |row| nodes.push(row.value()));
+    }
     let measure_points = session.doc.as_ref().map_or_else(Vec::new, |doc| {
         session
             .measurement
@@ -101,7 +224,7 @@ pub(in crate::automation) fn state_value(session: &Session) -> Value {
             "axis": keymove::axis_letter(entry.handle).to_ascii_lowercase(),
             "text": entry.text,
         })) },
-        "nodes": nodes.unwrap_or_default(),
+        "nodes": nodes,
         "history": {
             "undo": session.history.len(),
             "can_redo": session.history.can_redo(),
@@ -368,11 +491,6 @@ fn tool_name(tool: model_reviewer_core::gizmo::Tool) -> &'static str {
 }
 
 /// 親に対する行列。列ごと（X軸・Y軸・Z軸・位置）の12個。
-fn affine_json(value: &glam::Affine3A) -> Value {
-    let cols = value.to_cols_array();
-    Value::Array(cols.iter().map(|v| json!(f64::from(*v))).collect())
-}
-
 fn display_name(mode: model_reviewer_render::DisplayMode) -> &'static str {
     use model_reviewer_render::DisplayMode;
     match mode {
@@ -499,10 +617,16 @@ pub(in crate::automation) fn write_json(path: &Path, value: &Value) -> Result<()
     {
         fs::create_dir_all(parent).map_err(|err| format!("フォルダを作れませんでした: {err}"))?;
     }
-    let mut text = serde_json::to_string_pretty(value)
+    // 文字列に組み立てずに、ファイルへ流す。部品10万個の状態は 40 MB あり、起動時間の測定の
+    // 合図にも使うので、同じ大きさの文字列をもう1つ持たない。書くバイト列は前と同じ。
+    use std::io::Write as _;
+    let failed = |err: std::io::Error| format!("ファイルを書けませんでした: {err}");
+    let file = fs::File::create(path).map_err(failed)?;
+    let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
+    serde_json::to_writer_pretty(&mut writer, value)
         .map_err(|err| format!("JSONにできませんでした: {err}"))?;
-    text.push('\n');
-    fs::write(path, text).map_err(|err| format!("ファイルを書けませんでした: {err}"))
+    writer.write_all(b"\n").map_err(failed)?;
+    writer.flush().map_err(failed)
 }
 
 pub(in crate::automation) fn elapsed_ms(started: Option<Instant>) -> u64 {

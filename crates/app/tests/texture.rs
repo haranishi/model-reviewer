@@ -380,6 +380,75 @@ fn paste_size_and_remove_apply_to_every_selected_root() {
     assert_eq!([looks(&s, wheel), looks(&s, arm)], pasted);
 }
 
+/// 頂点の UV で貼る部品は、大きさが 0 でも貼れる（箱形の倍率は要らない）。前は、この部品だけを
+/// 飛ばして、残りに貼ったうえで成功と出した。
+#[test]
+fn paste_reaches_uv_parts_whose_size_is_zero() {
+    use model_reviewer_core::gizmo::decompose;
+    use model_reviewer_core::texture::UvMap;
+
+    // 1つずつは確定できる倍率（Z を 1e-20）を3段重ねて、行列式を 0 にする。
+    let flatten = |s: &mut Session, key| {
+        let mut target = key;
+        for _ in 0..3 {
+            let doc = s.doc.as_ref().unwrap();
+            let id = doc.id_of(target).unwrap();
+            let mut trs = decompose(&doc.node(id).unwrap().local).unwrap();
+            trs.scale.z = 1.0e-20;
+            s.apply(Command::Select(Some(id)));
+            s.apply(Command::CommitLocal(trs));
+            assert!(s.status_text.contains("確定しました"), "{}", s.status_text);
+            s.apply(Command::Group);
+            let doc = s.doc.as_ref().unwrap();
+            let parent = doc.node(doc.id_of(target).unwrap()).unwrap().parent;
+            target = doc.key(parent.expect("まとめ役")).unwrap();
+        }
+        let doc = s.doc.as_ref().unwrap();
+        let world = doc.world(doc.id_of(key).unwrap());
+        assert_eq!(world.matrix3.determinant(), 0.0);
+    };
+
+    // 箱形で貼る部品（UV が無い）の大きさが 0 なら、一部だけに貼らず、理由を出して全部を断る。
+    let mut s = cube();
+    let flat_key = s.doc.as_ref().unwrap().key(s.selection.unwrap()).unwrap();
+    flatten(&mut s, flat_key);
+    s.apply(Command::AddShape(ShapeKind::Cube));
+    let flat = s.doc.as_ref().unwrap().id_of(flat_key).unwrap();
+    s.apply(Command::SelectToggle(flat));
+    let rev = s.history.doc_rev();
+    s.apply(Command::PasteTexture(png("flat-box")));
+    CountingImages::default().finish(&mut s);
+    assert!(
+        s.status_text.contains("大きさが 0 の部品"),
+        "{}",
+        s.status_text
+    );
+    assert_eq!(s.history.doc_rev(), rev);
+
+    let mut s = opened(
+        "flat-uv",
+        &textured_quad_glb(&TexturedOptions::default()),
+        0,
+    );
+    let quad_key = s.doc.as_ref().unwrap().key(NodeId(0)).unwrap();
+    flatten(&mut s, quad_key);
+    s.apply(Command::AddShape(ShapeKind::Cube));
+    let cube_key = s.doc.as_ref().unwrap().key(s.selection.unwrap()).unwrap();
+    let quad = s.doc.as_ref().unwrap().id_of(quad_key).unwrap();
+    s.apply(Command::SelectToggle(quad));
+    paste(&mut s, png("flat-uv"));
+    let doc = s.doc.as_ref().unwrap();
+    let tex_of = |key| {
+        let id = doc.id_of(key).unwrap();
+        *doc.tex_use(looks(&s, id)[0].tex.unwrap()).unwrap()
+    };
+    let (on_quad, on_cube) = (tex_of(quad_key), tex_of(cube_key));
+    assert!(on_cube.image.is_some());
+    assert_eq!(on_quad.image, on_cube.image, "大きさ 0 の部品にも貼る");
+    assert!(matches!(on_quad.map, UvMap::Vertex { .. }));
+    assert!(matches!(on_cube.map, UvMap::Box { .. }));
+}
+
 #[test]
 fn paste_applies_to_selection_and_descendants() {
     let arm = NodeId(9);

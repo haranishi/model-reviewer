@@ -24,6 +24,8 @@ use crate::loader::{TextureOptions, TextureReady};
 const SELECT_PART: &str = "貼る部品を選んでから、画像を貼ってください";
 const NO_FACES: &str = "この部品には、貼る面がありません";
 const BUSY: &str = "読み込み中・書き出し中は貼れません";
+const FLAT_PART: &str =
+    "大きさが 0 の部品が入っているため、貼れません。その部品を選択から外してください";
 const NO_BOX: &str = "スキンかモーフのある部品には、この貼り方では貼れません";
 pub(super) const CHANGED: &str = "貼る間に文書が変わったため、貼りませんでした";
 const FILE_LIMIT: u64 = 64 << 20;
@@ -70,6 +72,11 @@ pub struct TextureView {
     pub world_size: Option<f32>,
     pub paste_block: Option<&'static str>,
     pub locked: bool,
+}
+
+/// 箱形で貼るのに使える倍率か。
+fn has_size(k: f32) -> bool {
+    k.is_finite() && k > 0.0
 }
 
 fn scale(doc: &Document, node: NodeId) -> f32 {
@@ -141,16 +148,22 @@ fn selection(session: &Session) -> Option<Selection> {
     let mut mixed_size = false;
     let mut has_faces = false;
     let mut forbidden = false;
+    let mut flat = false;
     for node in roots.iter().flat_map(|root| doc.subtree(*root)).map(NodeId) {
         let draws = doc.draws(node);
         if draws.is_empty() {
             continue;
         }
         let k = scale(doc, node);
-        if k.is_finite() && k > 0.0 {
+        // 頂点の UV で貼る描画は、部品の倍率を使わない。箱形で貼る描画だけが倍率を要る。
+        let needs_box = draws.iter().any(|draw| vertex_mapping(doc, draw).is_none());
+        if has_size(k) {
             has_faces = true;
-            forbidden |= forbids_box(doc, node, &session.exported_no_box)
-                && draws.iter().any(|draw| vertex_mapping(doc, draw).is_none());
+            forbidden |= needs_box && forbids_box(doc, node, &session.exported_no_box);
+        } else if needs_box {
+            flat = true;
+        } else {
+            has_faces = true;
         }
         for tex in draws.iter().filter_map(|draw| doc.tex_use(draw.tex?)) {
             let Some(image) = tex.image else { continue };
@@ -180,6 +193,9 @@ fn selection(session: &Session) -> Option<Selection> {
             Some(NO_BOX)
         } else if !has_faces {
             Some(NO_FACES)
+        } else if flat {
+            // 貼れる部品と貼れない部品が混ざる。一部だけに貼って成功とは出さない。
+            Some(FLAT_PART)
         } else {
             None
         },
@@ -513,12 +529,14 @@ fn finish(session: &mut Session, job: PasteJob, image: PreparedImage) -> Result<
         "画像を貼りました",
         started,
         |doc, draw, k, root| {
-            if !k.is_finite() || k <= 0.0 {
+            let own = vertex_mapping(doc, draw);
+            // 箱形で貼る描画だけが倍率を要る（選ぶ時点で、大きさ 0 の部品が混ざる選択は断っている）。
+            if own.is_none() && !has_size(k) {
                 return None;
             }
             let world_size = sizes.get(&root).copied().unwrap_or(1.0);
             let old = draw.tex.and_then(|id| doc.tex_use(id));
-            let mut tex = vertex_mapping(doc, draw).unwrap_or(TexUse {
+            let mut tex = own.unwrap_or(TexUse {
                 image: None,
                 sampling: Sampling::default(),
                 map: UvMap::Box {

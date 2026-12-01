@@ -22,6 +22,7 @@
 | 9 | 直した（断る） | `moves_that_cannot_hold_the_place_are_refused`（断る種類を新しく足したので、直す前の版では組み立てられない） | 付け替えと「ばらす」で、移した後の `local` から倍精度で `world` を作り直し、元から相対 1e-5 を超えてずれる移動を断る |
 | 10 | 直した（断る） | `a_change_that_breaks_a_descendant_is_refused_whole`、`scaling_a_parent_is_refused_when_a_child_would_overflow`（直す前の `set_local` は、入れる行列だけを見ていた。直す前の失敗は走らせていない） | 位置・回転・大きさの確定とそろえるで、子孫の `world` と外形まで先に計算し、1つでも有限でなければ何も変えずに断る。文書の `set_local` も同じ計算を先に済ませる |
 | 11 | 直した（断る） | `limits_drop_the_oldest_steps_and_the_rest_still_undo`、`oversized_recolor_is_refused_without_changes`、アプリは `color_marks_document_unexported`（色と削除）。どれも前の決まり（実行して履歴を空にする）を確かめていた試験を書き換えた | 1回分が記録の上限を超える操作は、反映した分を戻して行わず、理由を状態欄に出す（削除の「削除しました」で上書きされない）。取り消しの後にも上限を掛け、取り消しの列を空にしても収まらなければ、やり直しの列を遠い順に捨てる。取り消しで1回分が大きくなる手順を作れなかったので、取り消し側の試験は足していない |
+| 18 | 直した | `paste_reaches_uv_parts_whose_size_is_zero`（直す前は、大きさ 0 の部品だけ元の画像のままで「画像を貼りました」と出た） | 頂点の UV で貼る描画は、部品の大きさが 0 でも貼る。箱形で貼る描画を持つ大きさ 0 の部品が選択に混ざるときは、貼る前に「大きさが 0 の部品が入っているため、貼れません。その部品を選択から外してください」と断る |
 
 ## 直していないもの
 

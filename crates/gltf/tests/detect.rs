@@ -215,6 +215,25 @@ fn appearance_extras_warn_and_still_load() {
     assert_order(&blend.warnings);
 }
 
+/// スキンを持つノード（4）、骨と `skeleton`（5）、アニメーションの対象（2）を、ファイルの番号の
+/// 昇順で覚える。親の付け替えを断るのに使う。どれも無いファイルでは空になる。
+#[test]
+fn fixed_parents_lists_skins_joints_and_animation_targets() {
+    let model = load_glb(&model_reviewer_testdata::rich_glb()).expect("rich");
+    assert_eq!(model.source.fixed_parents, vec![2, 4, 5]);
+    // 骨（カメラだけのノード）は部品の表に無いこともある。番号はファイルのものなので残る。
+    assert!(model.nodes.iter().any(|node| node.gltf_index == 2));
+    assert!(model.nodes.iter().any(|node| node.gltf_index == 4));
+
+    let plain = load_glb(&sample_glb()).expect("sample");
+    assert!(plain.source.fixed_parents.is_empty());
+
+    // スキンとアニメーションを1つずつ持つ小さなファイルでも、空にならない。
+    let small = load_glb(&inputs::animation_skin_morph()).expect("static");
+    assert!(!small.source.fixed_parents.is_empty());
+    assert!(small.source.fixed_parents.is_sorted());
+}
+
 #[test]
 fn animation_skin_and_morph_stay_in_the_bind_pose() {
     let model = load_glb(&inputs::animation_skin_morph()).expect("static");

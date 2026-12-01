@@ -9,7 +9,8 @@
   - 追加する試験: 単体は `app/tests/tree.rs` に、入力の始め方・確定・取り消し・空の名前、`app/tests/undo.rs` に取り消しとやり直し、`gltf/tests/export.rs` に `renamed_node_round_trips`。自動操作は T3 の `group-1` に含める
   - 確かめる: 共通4つ、`cargo test -p model-reviewer --test tree --test undo`、`cargo test -p model-reviewer-gltf --test export`
   - _Boundary: `app/src/session/{tree,mod}.rs`（`tree.rs` は新規）、`app/src/ui/{tree,ids,help}.rs`、`app/src/{app,command}.rs`、`app/src/keymap/actions.rs`、`app/tests/`、`gltf/tests/export.rs`_ ／ _Depends: D1、S3_ ／ _Requirements: 4.5, 4.8_
-- [ ] 3.2 T2 付け替えの計算と、親を替えられないノード（同じ文書の「見た目を保つ」「断る条件」）
+- [x] 3.2 T2 付け替えの計算と、親を替えられないノード（同じ文書の「見た目を保つ」「断る条件」）
+  - 済み（2026-12-01）: 全 928 件（`reparent.rs` 5、`detect.rs` 1）。関数は `into_parent`（付け替えとまとめる）・`out_of_group`（ばらす）・`group_place`（まとめ役の場所）・`is_fixed`。逆行列は倍精度で計算する（単精度だと、保つ桁が 1e-6 に届かない場合がある）。ばらせない条件（形を持つ・子が無い）もここで断る
   - `core::reparent`（新規。行き先と根の並びから、移した後の `local` と断る理由を返す純粋な関数）。`gltf` の読み込みが、スキンを持つノード・骨・アニメーションの対象を `Model.source.fixed_parents` に入れる
   - 追加する試験（単体）: `core/src/reparent.rs` の中に、同じ親なら `local` が1ビットも変わらないこと、ワールド行列が相対 1e-6 以内で保たれること、自分の子孫・分けられない行列・大きさ 0 の親・替えられないノードを断ること。`gltf/tests/detect.rs` に `fixed_parents_lists_skins_joints_and_animation_targets`（素材は、スキン・骨・アニメーションを持つ今ある `testdata::rich_glb`）
   - 確かめる: 共通4つ、`cargo test -p model-reviewer-core reparent`、`cargo test -p model-reviewer-gltf --test detect`

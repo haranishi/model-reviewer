@@ -1,0 +1,537 @@
+//! 親の付け替えの計算。文書を変えずに、移した後の `local` と、断る理由を返す。
+//!
+//! まとめる・ばらす・行のドラッグは、どれも「いくつかの部分木を、1つの場所へ、並びの順のまま
+//! 移す」である。ここでは見た目（`world`）を保つ `local` を作り、成り立たない場合を全部ここで
+//! 断る。呼ぶ側は、返った並びをそのまま `Edit::MoveNodes` に入れる。
+//!
+//! - 新しい親が今の親と同じ行列を持つなら、計算せずに今の `local` を使う（1ビットも変えない）。
+//! - そうでなければ「新しい親の `world` の逆行列 × 今の `world`」。倍精度で計算して丸めを抑える。
+//! - 移した後の `local` が位置・回転・大きさに分けられないなら断る（数値の欄と同じ判定）。数値の
+//!   欄で直せない部品を、付け替えで新しく作らないための線である。
+
+use std::sync::Arc;
+
+use glam::{Affine3A, DAffine3, DMat3};
+
+use crate::doc::{DocNode, Document, Moved};
+use crate::gizmo;
+use crate::scene::{NodeId, SceneRead};
+
+/// 付け替え・ばらすを断る理由。名前は、当たった部品を1つ入れる。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// 移す部品が無い、または番号が文書に無い。
+    Nothing,
+    /// 行き先が、移す部品そのものか、その子孫。
+    IntoItself { name: Arc<str> },
+    /// 移した後の `local` が、位置・回転・大きさに分けられない。
+    NotSeparable { name: Arc<str> },
+    /// 新しい親の `world` が逆にできない（大きさ 0）。
+    ZeroScaleParent { name: Arc<str> },
+    /// スキンを持つ・骨である・アニメーションの対象である。
+    FixedParent { name: Arc<str> },
+    /// ばらす対象が形状を持つ。
+    HasShape { name: Arc<str> },
+    /// ばらす対象に子が無い。
+    NoChildren { name: Arc<str> },
+}
+
+impl Refusal {
+    pub fn message_ja(&self) -> String {
+        match self {
+            Self::Nothing => "移す部品がありません".to_owned(),
+            Self::IntoItself { name } => {
+                format!("「{name}」を、自分の中へは移せません")
+            }
+            Self::NotSeparable { name } => format!(
+                "「{name}」は、軸ごとに倍率の違う部品の下では形を保てません。親の拡大をそろえるか、部品の回転を戻してください"
+            ),
+            Self::ZeroScaleParent { name } => {
+                format!("大きさが 0 の部品「{name}」の下へは移せません")
+            }
+            Self::FixedParent { name } => {
+                format!("「{name}」は骨やアニメーションで動く部品なので、親を替えられません")
+            }
+            Self::HasShape { name } => format!("「{name}」は形を持つ部品なので、ばらせません"),
+            Self::NoChildren { name } => {
+                format!("「{name}」には中の部品が無いので、ばらせません")
+            }
+        }
+    }
+}
+
+/// 部品が「親を替えられないノード」か。開いたファイルの番号で調べる。複製は、元の部品の番号を
+/// 引き継いで調べる。
+pub fn is_fixed(doc: &Document, node: &DocNode) -> bool {
+    let fixed = &doc.base().source.fixed_parents;
+    if fixed.is_empty() {
+        return false;
+    }
+    let opened = node
+        .opened_node
+        .and_then(|id| doc.base().nodes.get(id.0 as usize))
+        .map(|opened| opened.gltf_index);
+    [opened, node.template]
+        .into_iter()
+        .flatten()
+        .any(|file| fixed.binary_search(&file).is_ok())
+}
+
+/// `roots`（番号の昇順で、互いに重ならない部分木の根）を、`parent` の子（`None` は最上位）へ
+/// 移すときの並び。`from_at` はいまの文書での番号。文書は変えない。
+///
+/// 1つでも断る条件に当たれば、全部をやめる。
+pub fn into_parent(
+    doc: &Document,
+    roots: &[NodeId],
+    parent: Option<NodeId>,
+) -> Result<Vec<Moved>, Refusal> {
+    if roots.is_empty() {
+        return Err(Refusal::Nothing);
+    }
+    let target = match parent {
+        Some(id) => Some(doc.node(id).ok_or(Refusal::Nothing)?),
+        None => None,
+    };
+    let target_world = target.map_or(Affine3A::IDENTITY, |node| node.world);
+    // 逆行列は、要るときに1回だけ作る。
+    let mut inverse: Option<DAffine3> = None;
+    let mut moved = Vec::with_capacity(roots.len());
+    for &root in roots {
+        let node = doc.node(root).ok_or(Refusal::Nothing)?;
+        if parent.is_some_and(|to| doc.subtree(root).contains(&to.0)) {
+            return Err(Refusal::IntoItself {
+                name: Arc::clone(&node.name),
+            });
+        }
+        if is_fixed(doc, node) {
+            return Err(Refusal::FixedParent {
+                name: Arc::clone(&node.name),
+            });
+        }
+        let current_world = node
+            .parent
+            .and_then(|id| doc.node(id))
+            .map_or(Affine3A::IDENTITY, |parent| parent.world);
+        let after = if node.parent == parent || current_world == target_world {
+            node.local
+        } else {
+            let inverse = match inverse {
+                Some(inverse) => inverse,
+                None => {
+                    let made = invert(&target_world).ok_or_else(|| Refusal::ZeroScaleParent {
+                        name: target.map_or_else(|| Arc::from(""), |node| Arc::clone(&node.name)),
+                    })?;
+                    *inverse.insert(made)
+                }
+            };
+            let after = to_single(&(inverse * to_double(&node.world)));
+            if !after.is_finite() || gizmo::decompose(&after).is_none() {
+                return Err(Refusal::NotSeparable {
+                    name: Arc::clone(&node.name),
+                });
+            }
+            after
+        };
+        moved.push(Moved {
+            key: node.key,
+            from_at: root.0,
+            from_parent: node.parent.and_then(|id| doc.key(id)),
+            before: node.local,
+            after,
+        });
+    }
+    Ok(moved)
+}
+
+/// まとめ役 `group` の子の全部を、`group` の親の子へ出すときの並び。逆行列を使わず、
+/// 「まとめ役の `local` × 子の `local`」で作る。まとめ役が単位行列なら、子の `local` は
+/// 1ビットも変わらない。
+pub fn out_of_group(doc: &Document, group: NodeId) -> Result<Vec<Moved>, Refusal> {
+    let node = doc.node(group).ok_or(Refusal::Nothing)?;
+    if !doc.draws(group).is_empty() {
+        return Err(Refusal::HasShape {
+            name: Arc::clone(&node.name),
+        });
+    }
+    let children = children(doc, group);
+    if children.is_empty() {
+        return Err(Refusal::NoChildren {
+            name: Arc::clone(&node.name),
+        });
+    }
+    if is_fixed(doc, node) {
+        return Err(Refusal::FixedParent {
+            name: Arc::clone(&node.name),
+        });
+    }
+    let unchanged = node.local == Affine3A::IDENTITY;
+    let mut moved = Vec::with_capacity(children.len());
+    for child_id in children {
+        let Some(child) = doc.node(child_id) else {
+            return Err(Refusal::Nothing);
+        };
+        if is_fixed(doc, child) {
+            return Err(Refusal::FixedParent {
+                name: Arc::clone(&child.name),
+            });
+        }
+        let after = if unchanged {
+            child.local
+        } else {
+            let after = to_single(&(to_double(&node.local) * to_double(&child.local)));
+            if !after.is_finite() || gizmo::decompose(&after).is_none() {
+                return Err(Refusal::NotSeparable {
+                    name: Arc::clone(&child.name),
+                });
+            }
+            after
+        };
+        moved.push(Moved {
+            key: child.key,
+            from_at: child_id.0,
+            from_parent: Some(node.key),
+            before: child.local,
+            after,
+        });
+    }
+    Ok(moved)
+}
+
+/// まとめ役を置く場所。返すのは「根の全部に共通する一番近い祖先（無ければ `None`＝最上位）」と、
+/// 「その子のうち、最初の根を含む枝」。まとめ役は、この枝の直前に入れる。根がみな同じ親を
+/// 持つときは、その親と、最初の根になる。`roots` は番号の昇順。
+pub fn group_place(doc: &Document, roots: &[NodeId]) -> Option<(Option<NodeId>, NodeId)> {
+    let first = *roots.first()?;
+    let last = *roots.last()?;
+    doc.node(first)?;
+    doc.node(last)?;
+    let mut branch = first;
+    let mut ancestor = doc.parent(first);
+    while let Some(id) = ancestor {
+        if doc.subtree(id).contains(&last.0) {
+            break;
+        }
+        branch = id;
+        ancestor = doc.parent(id);
+    }
+    Some((ancestor, branch))
+}
+
+/// 直接の子（番号の昇順）。
+pub fn children(doc: &Document, parent: NodeId) -> Vec<NodeId> {
+    let range = doc.subtree(parent);
+    let mut out = Vec::new();
+    let mut at = range.start + 1;
+    while at < range.end {
+        out.push(NodeId(at));
+        at = doc.subtree_end(NodeId(at));
+    }
+    out
+}
+
+fn to_double(m: &Affine3A) -> DAffine3 {
+    DAffine3 {
+        matrix3: DMat3::from_cols(
+            m.matrix3.x_axis.as_dvec3(),
+            m.matrix3.y_axis.as_dvec3(),
+            m.matrix3.z_axis.as_dvec3(),
+        ),
+        translation: m.translation.as_dvec3(),
+    }
+}
+
+fn to_single(m: &DAffine3) -> Affine3A {
+    Affine3A::from_mat3_translation(m.matrix3.as_mat3(), m.translation.as_vec3())
+}
+
+/// 逆行列。行列式が 0（大きさ 0）か有限でなければ `None`。
+fn invert(world: &Affine3A) -> Option<DAffine3> {
+    let double = to_double(world);
+    let det = double.matrix3.determinant();
+    if !det.is_finite() || det.abs() < 1.0e-30 {
+        return None;
+    }
+    let inverse = double.inverse();
+    inverse.is_finite().then_some(inverse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Aabb;
+    use crate::scene::{Draw, Model, ModelStats, Node, PrimId, Primitive, SourceFacts};
+    use crate::texture::Textures;
+    use glam::{Quat, Vec3};
+
+    fn trs(t: [f32; 3], angle_z_deg: f32, s: [f32; 3]) -> Affine3A {
+        Affine3A::from_scale_rotation_translation(
+            Vec3::from(s),
+            Quat::from_rotation_z(angle_z_deg.to_radians()),
+            Vec3::from(t),
+        )
+    }
+
+    /// 親の番号と `local` の並びから文書を作る（行きがけ順で渡す）。形状を持つのは `shaped`。
+    fn doc_of(parts: &[(&str, Option<u32>, Affine3A)], shaped: &[u32], fixed: &[u32]) -> Document {
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut draws = Vec::new();
+        for (index, (name, parent, local)) in parts.iter().enumerate() {
+            let world = parent.map_or(*local, |p| nodes[p as usize].world * *local);
+            let depth = parent.map_or(0, |p| nodes[p as usize].depth + 1);
+            let start = draws.len() as u32;
+            if shaped.contains(&(index as u32)) {
+                draws.push(Draw {
+                    prim: PrimId(0),
+                    base_color: [0.5, 0.5, 0.5, 1.0],
+                    tex: None,
+                });
+            }
+            nodes.push(Node {
+                name: (*name).to_owned(),
+                gltf_index: index as u32,
+                parent: parent.map(NodeId),
+                subtree_end: index as u32 + 1,
+                depth,
+                local: *local,
+                world,
+                draws: start..draws.len() as u32,
+                world_aabb: Aabb::empty(),
+            });
+        }
+        // 部分木の終わりを、後ろから親へ伝える。
+        for index in (0..nodes.len()).rev() {
+            if let Some(parent) = nodes[index].parent {
+                let end = nodes[index].subtree_end;
+                let slot = &mut nodes[parent.0 as usize].subtree_end;
+                *slot = (*slot).max(end);
+            }
+        }
+        Document::new(Arc::new(Model {
+            textures: Textures::default(),
+            nodes,
+            draws,
+            primitives: vec![Primitive {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                local_aabb: Aabb::empty(),
+                has_normals: true,
+            }],
+            bounds: Aabb::empty(),
+            stats: ModelStats::default(),
+            warnings: Vec::new(),
+            source: SourceFacts {
+                fixed_parents: fixed.to_vec(),
+            },
+        }))
+    }
+
+    /// 0 台（回して等倍に拡大）├1 脚（ずらして回す）│ └2 先 ├3 まとめ（単位行列）│ └4 中
+    /// 5 棚（軸ごとに違う倍率）└6 札　7 つぶれ（大きさ 0）　8 斜め（回してある）
+    fn sample(fixed: &[u32]) -> Document {
+        doc_of(
+            &[
+                ("台", None, trs([1.0, 2.0, 3.0], 30.0, [2.0, 2.0, 2.0])),
+                ("脚", Some(0), trs([0.5, 0.0, -1.0], 45.0, [1.0, 1.0, 1.0])),
+                ("先", Some(1), trs([0.0, 0.25, 0.0], 0.0, [0.5, 0.5, 0.5])),
+                ("まとめ", Some(0), Affine3A::IDENTITY),
+                ("中", Some(3), trs([-0.0, 1.0, 0.0], 10.0, [1.0, 1.0, 1.0])),
+                ("棚", None, trs([4.0, 0.0, 0.0], 0.0, [1.0, 3.0, 1.0])),
+                ("札", Some(5), trs([0.0, 1.0, 0.0], 0.0, [1.0, 1.0, 1.0])),
+                ("つぶれ", None, trs([0.0, 0.0, 0.0], 0.0, [1.0, 0.0, 1.0])),
+                ("斜め", None, trs([9.0, 0.0, 0.0], 30.0, [1.0, 1.0, 1.0])),
+            ],
+            &[1, 2, 4, 5, 6, 8],
+            fixed,
+        )
+    }
+
+    fn close(a: &Affine3A, b: &Affine3A) -> bool {
+        let scale = b
+            .to_cols_array()
+            .iter()
+            .fold(0.0f32, |acc, v| acc.max(v.abs()));
+        a.to_cols_array()
+            .iter()
+            .zip(b.to_cols_array())
+            .all(|(x, y)| (x - y).abs() <= 1.0e-6 * scale)
+    }
+
+    fn bits(m: &Affine3A) -> [u32; 12] {
+        m.to_cols_array().map(f32::to_bits)
+    }
+
+    #[test]
+    fn same_parent_matrix_keeps_local_bit_for_bit() {
+        let doc = sample(&[]);
+        // 同じ親へ（並びの末尾へ動くだけ）。
+        let moved = into_parent(&doc, &[NodeId(1)], Some(NodeId(0))).unwrap();
+        assert_eq!(bits(&moved[0].after), bits(&moved[0].before));
+        // 単位行列のまとめ役の下から、その親の下へ。`−0` を含む行列も1ビットも変わらない。
+        let moved = into_parent(&doc, &[NodeId(4)], Some(NodeId(0))).unwrap();
+        assert_eq!(
+            bits(&moved[0].after),
+            bits(&doc.node(NodeId(4)).unwrap().local)
+        );
+        assert_eq!(moved[0].from_at, 4);
+        assert_eq!(moved[0].from_parent, doc.key(NodeId(3)));
+        // 逆向き（単位行列のまとめ役の下へ）も同じ。
+        let moved = into_parent(&doc, &[NodeId(1)], Some(NodeId(3))).unwrap();
+        assert_eq!(bits(&moved[0].after), bits(&moved[0].before));
+        // ばらすときも、まとめ役が単位行列なら変わらない。
+        let moved = out_of_group(&doc, NodeId(3)).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(bits(&moved[0].after), bits(&moved[0].before));
+        assert_eq!(moved[0].from_parent, doc.key(NodeId(3)));
+    }
+
+    #[test]
+    fn world_is_kept_within_1e_6() {
+        let doc = sample(&[]);
+        // 最上位へ出す: local が今の world になる。
+        let moved = into_parent(&doc, &[NodeId(1), NodeId(3)], None).unwrap();
+        for (m, id) in moved.iter().zip([1u32, 3]) {
+            let world = doc.node(NodeId(id)).unwrap().world;
+            assert!(close(&m.after, &world), "{id}");
+            assert_eq!(m.key, doc.key(NodeId(id)).unwrap());
+        }
+        // 別の親の下へ: 新しい親の world × 新しい local が、今の world と合う。
+        for (root, parent) in [(8u32, 0u32), (8, 1), (6, 0), (2, 0), (4, 1)] {
+            let moved = into_parent(&doc, &[NodeId(root)], Some(NodeId(parent))).unwrap();
+            let parent_world = doc.node(NodeId(parent)).unwrap().world;
+            let world = doc.node(NodeId(root)).unwrap().world;
+            assert!(
+                close(&(parent_world * moved[0].after), &world),
+                "{root} → {parent}"
+            );
+            assert!(gizmo::decompose(&moved[0].after).is_some());
+        }
+        // ばらす: まとめ役の local × 子の local。最上位の「台」をばらすと、子の world になる。
+        let moved = out_of_group(&doc, NodeId(0)).unwrap();
+        assert_eq!(moved.len(), 2);
+        for (m, id) in moved.iter().zip([1u32, 3]) {
+            assert!(
+                close(&m.after, &doc.node(NodeId(id)).unwrap().world),
+                "{id}"
+            );
+            assert_eq!(m.from_at, id);
+        }
+    }
+
+    #[test]
+    fn refusals_name_a_part_and_cover_every_condition() {
+        let doc = sample(&[]);
+        let name = |text: &str| -> Arc<str> { Arc::from(text) };
+        // 自分と、自分の子孫。
+        for to in [0u32, 1, 2, 4] {
+            assert_eq!(
+                into_parent(&doc, &[NodeId(0)], Some(NodeId(to))),
+                Err(Refusal::IntoItself { name: name("台") }),
+                "{to}"
+            );
+        }
+        // 軸ごとに倍率の違う親の下へ、回した部品を移すと、傾いた行列になる。
+        assert_eq!(
+            into_parent(&doc, &[NodeId(8)], Some(NodeId(5))),
+            Err(Refusal::NotSeparable {
+                name: name("斜め")
+            })
+        );
+        // 回していない部品なら、同じ親の下へ移せる。
+        assert!(into_parent(&doc, &[NodeId(6)], None).is_ok());
+        // 大きさ 0 の親。
+        assert_eq!(
+            into_parent(&doc, &[NodeId(8)], Some(NodeId(7))),
+            Err(Refusal::ZeroScaleParent {
+                name: name("つぶれ")
+            })
+        );
+        // 1つでも当たれば、全部をやめる。
+        assert_eq!(
+            into_parent(&doc, &[NodeId(6), NodeId(8)], Some(NodeId(5))),
+            Err(Refusal::NotSeparable {
+                name: name("斜め")
+            })
+        );
+        assert_eq!(into_parent(&doc, &[], None), Err(Refusal::Nothing));
+        assert_eq!(
+            into_parent(&doc, &[NodeId(99)], None),
+            Err(Refusal::Nothing)
+        );
+        // ばらす: 形を持つ部品と、子が無い部品。
+        assert_eq!(
+            out_of_group(&doc, NodeId(5)),
+            Err(Refusal::HasShape { name: name("棚") })
+        );
+        assert_eq!(
+            out_of_group(&doc, NodeId(7)),
+            Err(Refusal::NoChildren {
+                name: name("つぶれ")
+            })
+        );
+        // どの理由も、部品の名前を入れた文になる。
+        for refusal in [
+            Refusal::IntoItself { name: name("台") },
+            Refusal::NotSeparable { name: name("台") },
+            Refusal::ZeroScaleParent { name: name("台") },
+            Refusal::FixedParent { name: name("台") },
+            Refusal::HasShape { name: name("台") },
+            Refusal::NoChildren { name: name("台") },
+        ] {
+            assert!(refusal.message_ja().contains("「台」"), "{refusal:?}");
+        }
+    }
+
+    #[test]
+    fn fixed_parents_refuse_but_their_descendants_move() {
+        // ファイルの番号 1（脚）と 4（中）は、親を替えられない。
+        let mut doc = sample(&[1, 4]);
+        let name = |text: &str| -> Arc<str> { Arc::from(text) };
+        assert_eq!(
+            into_parent(&doc, &[NodeId(1)], None),
+            Err(Refusal::FixedParent { name: name("脚") })
+        );
+        // 子孫は移せる（部分木の中の関係は変わらない）。
+        assert!(into_parent(&doc, &[NodeId(2)], None).is_ok());
+        // 祖先を移すのもよい（替えられない部品の親は変わらない）。
+        assert!(into_parent(&doc, &[NodeId(0)], Some(NodeId(8))).is_ok());
+        // ばらすと子の親が替わるので、子が替えられないなら断る。
+        assert_eq!(
+            out_of_group(&doc, NodeId(3)),
+            Err(Refusal::FixedParent { name: name("中") })
+        );
+        // 複製は、元の部品の番号を引き継いで調べる。
+        let key = doc.key(NodeId(1)).unwrap();
+        let (place, piece) = doc.duplicate_subtree(key).unwrap();
+        let copy_key = piece.root_key().unwrap();
+        doc.insert_subtree(place, piece).unwrap();
+        let copy = doc.id_of(copy_key).unwrap();
+        assert!(is_fixed(&doc, doc.node(copy).unwrap()));
+        assert!(matches!(
+            into_parent(&doc, &[copy], None),
+            Err(Refusal::FixedParent { .. })
+        ));
+        assert!(!is_fixed(&doc, doc.node(NodeId(0)).unwrap()));
+    }
+
+    #[test]
+    fn group_goes_under_the_nearest_common_ancestor_before_the_first_branch() {
+        let doc = sample(&[]);
+        let place = |roots: &[u32]| {
+            let roots: Vec<NodeId> = roots.iter().copied().map(NodeId).collect();
+            group_place(&doc, &roots).map(|(a, b)| (a.map(|id| id.0), b.0))
+        };
+        // 同じ親を持つ根: その親の下の、最初の根の位置。
+        assert_eq!(place(&[1, 3]), Some((Some(0), 1)));
+        // 1個だけ: その親の下。
+        assert_eq!(place(&[2]), Some((Some(1), 2)));
+        // 親の違う根: 共通の祖先の子のうち、最初の根を含む枝の直前。
+        assert_eq!(place(&[2, 4]), Some((Some(0), 1)));
+        // 共通の祖先が無い: 最上位の、最初の根を含む枝の直前。
+        assert_eq!(place(&[2, 6]), Some((None, 0)));
+        assert_eq!(place(&[5, 8]), Some((None, 5)));
+        assert_eq!(place(&[]), None);
+        assert_eq!(children(&doc, NodeId(0)), vec![NodeId(1), NodeId(3)]);
+        assert!(children(&doc, NodeId(8)).is_empty());
+    }
+}

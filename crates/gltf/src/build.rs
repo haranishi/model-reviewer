@@ -13,7 +13,8 @@ use gltf::json::validation::Checked;
 use gltf::json::{Accessor, Root};
 use model_reviewer_core::math::Aabb;
 use model_reviewer_core::scene::{
-    Draw, ImageSkipReason, LoadWarning, Model, ModelStats, Node, NodeId, PrimId, Primitive, Vertex,
+    Draw, ImageSkipReason, LoadWarning, Model, ModelStats, Node, NodeId, PrimId, Primitive,
+    SourceFacts, Vertex,
 };
 use model_reviewer_core::texture::{
     IDENTITY_TRANSFORM, ImageHash, ImageId, ImageInfo, ImageSource, Mime, Mip, Sampling, TexId,
@@ -137,8 +138,9 @@ fn assemble_with_sources(
         primitives: assembly.primitives,
         bounds,
         warnings,
-        // 親を替えられないノードの読み取りは、付け替えの計算（`core::reparent`）と一緒に入れる。
-        source: Default::default(),
+        source: SourceFacts {
+            fixed_parents: fixed_parents(root)?,
+        },
     };
     Ok(Assembled {
         model,
@@ -879,6 +881,41 @@ fn mode_tag(mode: Mode) -> u8 {
         Mode::TriangleStrip => 5,
         Mode::TriangleFan => 6,
     }
+}
+
+/// 親を替えられないノード（ファイルの中の番号。昇順）。スキンを持つノード、骨（`joints` と
+/// `skeleton`）、アニメーションの対象。親を替えると、骨の姿勢や動きの基準がずれる。
+fn fixed_parents(root: &Root) -> Result<Vec<u32>, LoadError> {
+    let mut fixed = vec![false; root.nodes.len()];
+    let mut mark = |index: usize| {
+        if let Some(flag) = fixed.get_mut(index) {
+            *flag = true;
+        }
+    };
+    for (index, node) in root.nodes.iter().enumerate() {
+        if node.skin.is_some() {
+            mark(index);
+        }
+    }
+    for skin in &root.skins {
+        for joint in &skin.joints {
+            mark(joint.value());
+        }
+        if let Some(skeleton) = skin.skeleton {
+            mark(skeleton.value());
+        }
+    }
+    for animation in &root.animations {
+        for channel in &animation.channels {
+            mark(channel.target.node.value());
+        }
+    }
+    fixed
+        .iter()
+        .enumerate()
+        .filter(|&(_, &flag)| flag)
+        .map(|(index, _)| u32_index(index))
+        .collect()
 }
 
 fn u32_index(index: usize) -> Result<u32, LoadError> {

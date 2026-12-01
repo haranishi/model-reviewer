@@ -9,6 +9,7 @@ pub mod identity;
 pub mod math;
 pub mod measure;
 pub mod pick;
+pub mod reparent;
 pub mod review;
 pub mod review_file;
 pub mod scene;

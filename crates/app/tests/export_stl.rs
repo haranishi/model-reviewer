@@ -164,7 +164,11 @@ fn copy_keeps_target_unsaved_mark_and_history() {
     );
     // 作業の対象・未書き出しの印・履歴・レビューは変わらない。
     assert_eq!(session.model_ref, model_ref);
-    assert_eq!(session.model_ref.as_ref().unwrap().path, glb);
+    // 開いたモデルの場所は、解決した形で覚える（Windows では `\\?\` が付く）。
+    assert_eq!(
+        session.model_ref.as_ref().unwrap().path,
+        std::fs::canonicalize(&glb).unwrap()
+    );
     assert!(session.doc_unsaved());
     assert_eq!(session.history.len(), history_len);
     assert_eq!(session.history.doc_rev(), doc_rev);

@@ -39,7 +39,7 @@
 | 5.3 単位と上の向き | 満たす | 試験 `write.rs`（20 mm の箱）、実機 `stlout-1`（mm・Z）・`stlout-3`（cm・Y） |
 | 5.4 面の向き・面積 0・鏡写し | 満たす | 試験 `write.rs`・`core/tests/solid.rs` |
 | 5.5 結果の一覧（数・非表示・入らないもの） | 満たす | 試験 `export_stl.rs`、実機 `stlout-1`・`guide-14-stl-out`（画像を確認） |
-| 5.6 閉じているかと、すき間の辺の数 | 満たす | 試験 `solid.rs`、実機 `stlout-1`（0 本）・`heavy-stl`（6,000 万本）。調べる回数は `lazy.shell_inspections` |
+| 5.6 部品ごとに閉じているかと、すき間の辺の数（2026-12-02 に、要件の文を部品ごとの判定へ直した） | 満たす | 試験 `solid.rs`、実機 `stlout-1`（0 本）・`heavy-stl`（6,000 万本）。調べる回数は `lazy.shell_inspections` |
 | 5.7 作業の対象と未書き出しの印を変えない | 満たす | 試験 `export_stl.rs`、実機 `stlout-1`（前後の状態を照合） |
 | 5.8 開き直して数と位置が一致。同じバイト列 | 満たす | 試験 `write.rs`（1e-6、同じ入力で同じバイト列、ヘッダーは単位と向きだけ）、実機 `stlout-2`・`heavy-stl`（外形は 0.01 で照合） |
 | 5.9 開いたファイルと保護中のファイルを断る | 満たす | 試験 `export_stl.rs`、実機 `stlout-2` |

@@ -5,6 +5,7 @@
 - 受入条件ごとの結果: [verification-a-criteria.md](verification-a-criteria.md)
 - 危険①（1個・複数・親子まじり）の表: [verification-a-selection.md](verification-a-selection.md)
 - 軽さ（0.1.0 との比、足した測定）: [verification-a-lightness.md](verification-a-lightness.md)
+- 依頼者の決定（2026-12-02）: [設計の決定](design-a-decisions.md)の「依頼者の決定」
 
 ## 確かめた条件
 

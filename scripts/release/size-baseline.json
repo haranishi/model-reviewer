@@ -1,0 +1,10 @@
+{
+  "about": "Archive sizes of the published 0.1.0 release (bytes, read from the release files on 2026-12-01) and the allowed growth per stage. package.py fails when an archive exceeds baseline * ratio of the current stage.",
+  "stage": "A",
+  "ratios": {"A": "1.03", "B": "1.07", "C": "1.10", "D": "1.14", "E": "1.17", "F": "1.20"},
+  "bytes": {
+    "linux-x86_64": 10150581,
+    "macos-universal": 13634138,
+    "windows-x86_64": 7207580
+  }
+}

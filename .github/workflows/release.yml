@@ -137,10 +137,13 @@ jobs:
       - name: Build x86-64
         if: runner.os != 'macOS'
         run: cargo build --release --locked -p model-reviewer --target "${{ matrix.target }}"
-      - name: Pack and verify the extracted download
+      # package.py fails when the archive exceeds the 0.1.0 size times the stage ratio
+      # (scripts/release/size-baseline.json).
+      - name: Pack, verify the extracted download and check the archive size
         shell: python
         run: |
           import subprocess, sys
+          subprocess.run([sys.executable, "scripts/release/package.py", "--selftest"], check=True)
           subprocess.run([sys.executable, "scripts/release/package.py", "${{ matrix.system }}",
                           "${{ matrix.binary }}", "target/notices/THIRD-PARTY-LICENSES", "target/package",
                           "--keep-unpacked"], check=True)

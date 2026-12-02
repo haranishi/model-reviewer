@@ -17,11 +17,14 @@ use model_reviewer_core::review::ReviewState;
 use model_reviewer_core::review_file::ReviewFile;
 use model_reviewer_core::scene::{Model, NodeId, SceneRead};
 use model_reviewer_core::section::{Axis, SectionPlane};
+use model_reviewer_core::selection::SelectionSet;
 use model_reviewer_core::snap::{SnapSettings, SnapTarget};
 use model_reviewer_core::units::{UnitLabel, Units, UpAxis};
 use model_reviewer_render::DisplayMode;
 
-use crate::command::{Command, DialogButton, DialogRequest, PanelKind, SceneDirty};
+use crate::command::{
+    Command, DialogButton, DialogRequest, ExportChoice, ExportFormat, PanelKind, SceneDirty,
+};
 use crate::exporter::protection::FileHistory;
 use crate::exporter::{ExportHandle, ExportHooks, ExportStage};
 use crate::keymap::store::Store;
@@ -30,11 +33,13 @@ use crate::loader::{self, LoadEvent, LoadHandle, LoadHooks, LoadOptions, LoadPha
 use crate::metrics::Metrics;
 use crate::ui::ids;
 
+pub mod align;
 mod camera;
 pub mod color;
 mod dims;
 mod edit;
 mod export;
+pub mod export_stl;
 pub mod keymove;
 mod keys;
 mod measure;
@@ -46,6 +51,7 @@ mod pick;
 mod section;
 mod snap;
 pub mod texture;
+pub mod tree;
 mod view;
 
 pub use color::{ColorState, ColorView, selection_color};
@@ -56,7 +62,10 @@ pub use edit::{
 };
 pub use export::{NEW_EXPORT_NOTE, export_scene, note_ja, nothing_to_export, stl_export_note};
 pub use keys::{KeyConflict, KeysState};
-pub use measure::{delta as measure_delta, distance as measure_distance};
+pub use measure::{
+    angle as measure_angle, circle as measure_circle, delta as measure_delta,
+    distance as measure_distance, failure as measure_failure,
+};
 pub use notes::Draft;
 pub use open::TextureProgress;
 pub use pick::ray_hit;
@@ -127,7 +136,15 @@ pub struct Session {
     pub(crate) texture_options: loader::TextureOptions,
     /// 装置が線の表示（`POLYGON_MODE_LINE`）を持つか。GPUが無いときは偽。
     pub lines_supported: bool,
+    /// 基準の部品（最後に選んだ部品）。選択が1個なら、その部品。書き換えは `parts::set_selection`
+    /// だけが行う（試験が直に書いた値は、次の `apply` と画面の更新で集合へ写す）。
     pub selection: Option<NodeId>,
+    /// 選んだ部品の集合。`selection` はその基準の部品。
+    picked: SelectionSet,
+    /// 選択を替えるたびに進める版。色・画像・外形の控えの鍵に使う。
+    selection_rev: u64,
+    /// 描画へ渡す選択の範囲。選択か部品の表が変わったときだけ作る（毎フレーム作らない）。
+    selection_ranges: parts::SelectionRanges,
     color_cache: Cell<Option<ColorView>>,
     /// 2点の計測。保存せず、履歴にも未保存の印にも入れない。部品を消すと消える。
     pub measurement: Measurement,
@@ -202,6 +219,14 @@ pub struct Session {
     load_hooks: LoadHooks,
     /// 実行中のGLB書き出し。
     pub(super) export_job: Option<ExportJob>,
+    /// 実行中の STL の書き出し（渡すための写し）。
+    pub(super) stl_job: Option<export_stl::StlJob>,
+    /// 小窓「書き出し」が開いているか、と、そこで選んだもの（同じ起動の間は覚える）。
+    pub export_panel: bool,
+    pub export_choice: ExportChoice,
+    /// 直近の STL の書き出しの結果と、断った理由。
+    pub export_copy: Option<export_stl::StlCopy>,
+    pub export_copy_error: Option<String>,
     pub(super) export_hooks: ExportHooks,
     pub(super) paste_hooks: texture::PasteHooks,
     /// 直近の書き出しの失敗理由（自動操作の `wait_idle` 用）。次の書き出し・読み込みで消える。
@@ -210,6 +235,12 @@ pub struct Session {
     pub(super) export_failed: bool,
     /// この作業で「開く」から開いたファイル。書き出し先にできない。
     pub(super) opened_files: Vec<PathBuf>,
+    /// 読み込みを受け付けたファイル（モデルと貼る画像。読み込みの途中・失敗したものも含む）。
+    /// `opened_files` は読み込みが終わってから増えるので、その前に自動操作の出力（状態・画像・
+    /// 終了報告）が入力を置き換えないよう、受け付けた時点でここへ入れる。
+    pub(super) accepted_inputs: Vec<PathBuf>,
+    /// この作業で読み込んだ・保存したレビュー JSON。モデルや状態の書き出し先にできない。
+    pub(super) review_files: Vec<PathBuf>,
     file_history: FileHistory,
     /// いまのモデルを読み込んだ後に1回以上書き出したか（`session.model` が今の土台と異なる）。
     pub(super) exported_since_load: bool,
@@ -257,6 +288,9 @@ impl Default for Session {
             texture_options: loader::TextureOptions::default(),
             lines_supported: false,
             selection: None,
+            picked: SelectionSet::default(),
+            selection_rev: 0,
+            selection_ranges: parts::SelectionRanges::default(),
             color_cache: Cell::new(None),
             measurement: Measurement::default(),
             units: Units::default(),
@@ -312,11 +346,18 @@ impl Default for Session {
             staged_pick: None,
             load_hooks: LoadHooks::default(),
             export_job: None,
+            stl_job: None,
+            export_panel: false,
+            export_choice: ExportChoice::default(),
+            export_copy: None,
+            export_copy_error: None,
             export_hooks: ExportHooks::default(),
             paste_hooks: texture::PasteHooks::default(),
             export_error: None,
             export_failed: false,
             opened_files: Vec::new(),
+            accepted_inputs: Vec::new(),
+            review_files: Vec::new(),
             file_history: FileHistory::default(),
             exported_since_load: false,
             egui_ctx: None,
@@ -372,6 +413,7 @@ struct StagedPick {
 
 impl Session {
     pub fn apply(&mut self, cmd: Command) {
+        parts::adopt_direct_selection(self);
         let tool = self.tool;
         let doc_rev = self.history.doc_rev();
         let camera = self.camera;
@@ -411,6 +453,92 @@ impl Session {
         {
             snap::set_preview(self, None);
         }
+        // 選択を替える口は `parts::set_selection` の1つ。直に書いた所が残っていれば、ここで落ちる。
+        debug_assert_eq!(
+            self.picked.primary(),
+            self.selection,
+            "選択の集合と基準の部品が食い違っている"
+        );
+    }
+
+    /// 選んだ部品の集合。`selection` へ直に書かれて食い違っている間（試験）は、基準1個として読む。
+    pub fn picked_sorted(&self) -> &[NodeId] {
+        if self.picked.primary() == self.selection {
+            self.picked.sorted()
+        } else {
+            self.selection.as_slice()
+        }
+    }
+
+    /// 選ばれているか（行の強調）。
+    pub fn is_picked(&self, id: NodeId) -> bool {
+        self.picked_sorted().binary_search(&id).is_ok()
+    }
+
+    /// 選んだ部品の数。
+    pub fn picked_count(&self) -> usize {
+        self.picked_sorted().len()
+    }
+
+    /// 選んだ部品のうち、祖先が選ばれていないもの（番号の昇順）。操作はこの「根」に当てる。
+    pub fn selection_roots(&self) -> Arc<[NodeId]> {
+        if let Some(ranges) = self.frame_selection() {
+            // 選択か部品の表が変わったときに作った控え（毎フレーム作らない）。
+            return Arc::clone(&ranges.roots);
+        }
+        let Some(doc) = self.doc.as_ref() else {
+            return Arc::default();
+        };
+        if self.picked.primary() == self.selection {
+            self.picked.roots(doc).into()
+        } else {
+            let mut single = SelectionSet::default();
+            single.set_single(self.selection);
+            single.roots(doc).into()
+        }
+    }
+
+    /// 変形の途中で、その部品が一緒に動いているか（計測の点と注釈の印を動かすのに使う）。
+    pub fn transform_moves(&self, id: NodeId) -> bool {
+        let (Some(transform), Some(doc)) = (self.transform.as_ref(), self.doc.as_ref()) else {
+            return false;
+        };
+        if transform.nodes.contains(&id.0) {
+            return true;
+        }
+        transform.roots.len() > 1
+            && transform.roots.iter().any(|key| {
+                doc.id_of(*key)
+                    .is_some_and(|root| doc.subtree(root).contains(&id.0))
+            })
+    }
+
+    /// 選択の版。選択を替えるたびに進む。
+    pub fn selection_rev(&self) -> u64 {
+        self.selection_rev
+    }
+
+    /// 選択全体（根の部分木の和）のワールドの境界箱。選択が無ければ空。
+    pub fn selection_bounds(&self) -> model_reviewer_core::math::Aabb {
+        let Some(doc) = self.doc.as_ref() else {
+            return model_reviewer_core::math::Aabb::empty();
+        };
+        self.selection_roots()
+            .iter()
+            .fold(model_reviewer_core::math::Aabb::empty(), |bounds, root| {
+                bounds.union(doc.subtree_bounds(*root))
+            })
+    }
+
+    /// 描画へ渡す選択の範囲（定数で送る1つ・残り・基準）。控えが今の選択と文書に合うときだけ返す。
+    pub(crate) fn frame_selection(&self) -> Option<&parts::SelectionRanges> {
+        let doc = self.doc.as_ref()?;
+        let ranges = &self.selection_ranges;
+        (self.picked.primary() == self.selection
+            && ranges.rev == self.selection_rev
+            && ranges.doc_rev == self.history.doc_rev()
+            && ranges.nodes == doc.node_count())
+        .then_some(ranges)
     }
 
     fn apply_inner(&mut self, cmd: Command) {
@@ -447,6 +575,28 @@ impl Session {
                     export::refuse_empty(self);
                 }
             }
+            Command::OpenExportPanel => {
+                if self.is_exporting() {
+                    self.status_text = "すでに書き出し中です".to_owned();
+                } else if self.is_loading_replacement() {
+                    self.block_edit_if_locked();
+                } else if self.doc.is_none()
+                    || (self.model_ref.is_none() && !self.is_new_document())
+                {
+                    self.status_text = "モデルを開くと書き出せます".to_owned();
+                } else if export::nothing_to_export(self) {
+                    export::refuse_empty(self);
+                } else {
+                    // 形式は毎回 GLB から始める。単位・向き・範囲は前の値のまま。
+                    self.export_choice.format = ExportFormat::Glb;
+                    self.export_panel = true;
+                }
+            }
+            Command::CloseExportPanel => self.export_panel = false,
+            Command::SetExportChoice(choice) => self.export_choice = choice,
+            Command::ExportStlDialog => {}
+            Command::ExportStl { path, choice } => export_stl::export_stl(self, path, choice),
+            Command::CancelExport => export_stl::cancel(self),
             Command::NewDocument => open::new_guarded(self),
             Command::OpenModel(path) => open::open_guarded(self, path, LoadOptions::default()),
             Command::LoadReview(path) => open::review_guarded(self, path),
@@ -477,10 +627,26 @@ impl Session {
                 if self.model.is_some() && self.pick_index.is_none() {
                     self.status_text = "選択の準備中です".to_owned();
                 } else {
-                    pick::view_click(self, ndc);
+                    pick::view_click(self, ndc, false);
+                }
+            }
+            Command::ViewClickAdd { ndc } => {
+                if self.model.is_some() && self.pick_index.is_none() {
+                    self.status_text = "選択の準備中です".to_owned();
+                } else {
+                    pick::view_click(self, ndc, true);
                 }
             }
             Command::Select(id) => parts::select(self, id),
+            Command::SelectToggle(id) => parts::toggle(self, id),
+            Command::SelectRows { ids, primary } => parts::select_rows(self, ids, primary),
+            Command::SelectAll => parts::select_all(self),
+            Command::Rename { node, name } => tree::rename(self, node, &name),
+            Command::Group => tree::group(self),
+            Command::Ungroup => tree::ungroup(self),
+            Command::MoveInto { node, into } => tree::move_into(self, node, into),
+            Command::Align { axis, anchor } => align::align(self, axis, anchor),
+            Command::DropToFloor => align::drop_to_floor(self),
             Command::SetVisible { node, visible } => {
                 if self.block_edit_if_locked() {
                     return;
@@ -614,6 +780,7 @@ impl Session {
             Command::DeleteSelected => edit::delete_selected(self),
             Command::ExportGlb(path) => export::export_glb(self, path),
             Command::ClearMeasure => measure::clear_measure(self),
+            Command::SetMeasureMode(mode) => measure::set_mode(self, mode),
             Command::SetUnit(unit) => measure::set_unit(self, unit),
             // 第3段階の分。中身は接合の作業で書く。
             Command::ViewHover { ndc } => snap::hover(self, ndc),
@@ -655,7 +822,8 @@ impl Session {
     }
 
     pub fn poll_exporter(&mut self) -> bool {
-        export::poll(self)
+        let glb = export::poll(self);
+        export_stl::poll(self) || glb
     }
 
     pub fn set_load_hooks(&mut self, hooks: LoadHooks) {
@@ -678,7 +846,16 @@ impl Session {
     }
 
     pub fn is_exporting(&self) -> bool {
-        self.export_job.is_some()
+        self.export_job.is_some() || self.stl_job.is_some()
+    }
+
+    /// STL の書き出しの進み具合（調べているか書いているかと、済んだ三角形の数と全体）。
+    pub fn stl_progress(&self) -> Option<export_stl::StlProgress> {
+        self.stl_job.as_ref().map(|job| export_stl::StlProgress {
+            inspecting: job.inspecting,
+            done: job.done,
+            total: job.total,
+        })
     }
 
     pub fn export_stage(&self) -> Option<ExportStage> {
@@ -695,6 +872,75 @@ impl Session {
 
     pub fn opened_files(&self) -> &[PathBuf] {
         &self.opened_files
+    }
+
+    /// 作業中のファイル: いまの作業の対象（書き出した GLB を含む）と、読み込んだ・保存したレビュー。
+    /// GLB の書き出しだけは作業の対象へ書き直せるので、STL と状態の書き出しがこの一覧で断る。
+    pub(crate) fn working_files(&self) -> Vec<PathBuf> {
+        self.review_files
+            .iter()
+            .chain(self.model_ref.iter().map(|model| &model.path))
+            .filter(|path| !path.as_os_str().is_empty())
+            .cloned()
+            .collect()
+    }
+
+    /// 自動操作の出力（状態・画像）の保存先が、開いたファイル・作業中のファイルと、内容が開いた
+    /// モデルと同じファイルでないこと。
+    pub(crate) fn check_output_path(&self, path: &Path) -> Result<(), String> {
+        let taken = self
+            .opened_files
+            .iter()
+            .chain(&self.accepted_inputs)
+            .chain(&self.working_files())
+            .any(|file| crate::exporter::same_file(file, path));
+        let same_contents = self.file_history.protects_contents(path).map_err(|err| {
+            format!(
+                "保存先の内容を確認できません（{}）",
+                crate::loader::io_error_ja(&err)
+            )
+        })?;
+        if taken || same_contents {
+            return Err(format!(
+                "開いたファイルと作業中のファイルへは書けません: {}",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// GLB・STL の書き出し先にできないファイル: 開いたファイルと、読み込みを受け付けた入力
+    /// （読み込みを途中で切り替えた・失敗したものも含む）。このアプリが書き出したままの GLB は、
+    /// 開き直しても書き直せるので除く。レビューは別の一覧（`review_files`）が別の文で断る。
+    pub(super) fn export_forbidden(&self) -> Vec<PathBuf> {
+        let mut files = self.opened_files.clone();
+        for input in &self.accepted_inputs {
+            if !files.contains(input)
+                && !self.review_files.contains(input)
+                && !self.file_history.is_own_output_path(input)
+            {
+                files.push(input.clone());
+            }
+        }
+        files
+    }
+
+    /// 読み込みを受け付けたファイルを、自動操作の出力から守る一覧へ入れる。
+    pub(super) fn accept_input(&mut self, path: &Path) {
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !self.accepted_inputs.contains(&path) {
+            self.accepted_inputs.push(path);
+        }
+    }
+
+    pub(super) fn remember_review_file(&mut self, path: &Path) {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !self.review_files.contains(&path) {
+            self.review_files.push(path);
+        }
     }
 
     pub(crate) fn set_egui_ctx(&mut self, ctx: &egui::Context) {
@@ -723,6 +969,7 @@ impl Session {
         self.color_cache.set(None);
         self.doc = Some(Document::new(Arc::clone(&model)));
         self.model = Some(model);
+        parts::refresh_ranges(self);
         self.measurement.clear();
         self.snap_preview = None;
         section::reset(self);
@@ -1036,6 +1283,7 @@ impl Session {
         if expected_identity.is_some() {
             self.protect_document(&path);
         }
+        self.accept_input(&path);
         self.keys.clear_pending();
         self.generation = self.generation.wrapping_add(1);
         self.loader = None;
@@ -1440,7 +1688,7 @@ impl Session {
         self.export_failed = false;
         self.model_ref = incoming.model_ref;
         self.review = Some(review.unwrap_or_else(|| ReviewState::new(&doc)));
-        self.selection = None;
+        parts::set_single(self, None);
         self.selected_annotation = None;
         self.annotate_mode = false;
         if self.tool == Tool::Annotate {
@@ -1451,6 +1699,7 @@ impl Session {
         self.shown_loader = self.loader.take();
         self.doc = Some(doc);
         self.model = Some(model);
+        parts::refresh_ranges(self);
         self.exported_no_box.clear();
         self.export_colors = Default::default();
         self.reset_textures();
@@ -1610,7 +1859,17 @@ fn interrupts_transform(cmd: &Command, transform: Option<&Transform>) -> bool {
         | Command::DroppedFiles(_)
         | Command::RelinkModel(_)
         | Command::ViewClick { .. }
+        | Command::ViewClickAdd { .. }
         | Command::Select(_)
+        | Command::SelectToggle(_)
+        | Command::SelectRows { .. }
+        | Command::SelectAll
+        | Command::Rename { .. }
+        | Command::Group
+        | Command::Ungroup
+        | Command::MoveInto { .. }
+        | Command::Align { .. }
+        | Command::DropToFloor
         | Command::SetVisible { .. }
         | Command::HideSelected
         | Command::ShowAll
@@ -1629,6 +1888,7 @@ fn interrupts_transform(cmd: &Command, transform: Option<&Transform>) -> bool {
         | Command::DuplicateSelected
         | Command::DeleteSelected
         | Command::ExportGlb(_)
+        | Command::ExportStl { .. }
         | Command::NewDocument
         | Command::SetTool(_) => true,
         _ => false,

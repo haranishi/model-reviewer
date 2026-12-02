@@ -21,8 +21,49 @@ pub(crate) struct Shape {
     pub assigned: Vec<u32>,
 }
 
+/// ノード `file` の子の並びを書き換えてよいか。ほかのシーンからも届くノードは断る
+/// （共有するノードの `children` を変えると、編集していないシーンから部品が消える・現れる）。
+fn refuse_shared(base: &Base<'_>, file: usize) -> Result<(), ExportError> {
+    let shared = &base.model.source.other_scene_nodes;
+    if shared.binary_search(&(file as u32)).is_ok() {
+        return Err(ExportError::InvalidScene(format!(
+            "ほかのシーンも使う部品（ノード {file}）の中の並びを変えています"
+        )));
+    }
+    Ok(())
+}
+
+/// ほかのシーンの根であるノードに、新しく親を付けていないか。付けると、そのシーンは親のある
+/// ノードを根に持ち、そこから読んだ位置も変わる（元から親がある根は、そのまま通す）。
+fn refuse_parented_roots(base: &Base<'_>, scene: &ExportScene) -> Result<(), ExportError> {
+    let roots = &base.model.source.other_scene_roots;
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let mut had_parent = vec![false; base.node_count];
+    for children in &base.children {
+        for child in children {
+            if let Some(flag) = had_parent.get_mut(*child as usize) {
+                *flag = true;
+            }
+        }
+    }
+    for node in &scene.nodes {
+        if let (Some(file), Some(_)) = (node.file_index, node.parent)
+            && roots.binary_search(&file).is_ok()
+            && !had_parent.get(file as usize).copied().unwrap_or(false)
+        {
+            return Err(ExportError::InvalidScene(format!(
+                "ほかのシーンの根である部品（ノード {file}）に親を付けています"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportError> {
     let base = base::read(bytes, scene)?;
+    refuse_parented_roots(&base, scene)?;
     let shape = shape(&base, scene)?;
     let mut root = base.value.clone();
     let bin_start = base.container.bin.map_or(0, |bin| align4(bin.len() as u64));
@@ -31,6 +72,7 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
     let mut matrix_written = 0u32;
     let mut animated = 0u32;
     let mut skinned = 0u32;
+    let mut skinned_copies = 0u32;
 
     // ファイルにある部品：変えた所だけを書き換える。
     {
@@ -51,6 +93,9 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
             let mesh = styled.mesh_of[index];
             if !(transform_changed || name_changed || children_changed || mesh.is_some()) {
                 continue;
+            }
+            if children_changed {
+                refuse_shared(&base, file)?;
             }
             let target = node_mut(nodes, file)?;
             if let Some(mesh) = mesh {
@@ -82,6 +127,7 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
                 .filter(|child| shape.in_scene[*child as usize].is_none())
                 .collect();
             if kept.len() != base.children[file].len() {
+                refuse_shared(&base, file)?;
                 write_children(node_mut(nodes, file)?, &kept);
             }
         }
@@ -101,6 +147,7 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
             Some(template) => {
                 let template = template as usize;
                 let mut copy = base_node(&base.value, template)?.clone();
+                skinned_copies += u32::from(base.skinned[template]);
                 if base.skinned[template]
                     && !base.locals[template].is_some_and(|local| same_bits(local, node.local))
                 {
@@ -190,6 +237,11 @@ pub(crate) fn build(bytes: &[u8], scene: &ExportScene) -> Result<Built, ExportEr
     }
     if skinned > 0 {
         notes.push(ExportNote::SkinnedNodesChanged { count: skinned });
+    }
+    if skinned_copies > 0 {
+        notes.push(ExportNote::SkinnedCopies {
+            count: skinned_copies,
+        });
     }
     if matrix_written > 0 {
         notes.push(ExportNote::MatrixWritten {

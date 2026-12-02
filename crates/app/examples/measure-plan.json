@@ -1,0 +1,50 @@
+{
+  "launch": [
+    {"kind": "open", "name": "sample", "model": "assets/samples/review-sample.glb"},
+    {"kind": "open", "name": "textured", "model": "target/tex/textured-24x2048.glb"},
+    {"kind": "open", "name": "parts100k", "model": "target/stress.glb"},
+    {"kind": "open", "name": "stl5m", "model": "target/stress.stl"},
+    {"kind": "open", "name": "desk", "model": "target/private/desk.glb"},
+    {"kind": "open", "name": "heavy", "model": "target/private/heavy.glb"},
+    {"kind": "empty", "name": "none"},
+    {"kind": "new", "name": "none"}
+  ],
+  "script": [
+    {
+      "name": "smoke",
+      "script": "crates/app/e2e/smoke.json",
+      "picks": {"first_present_ms.sample": "metrics:first_present_ms"}
+    },
+    {
+      "name": "orbit",
+      "script": "crates/app/e2e/measure-orbit.json",
+      "picks": {"frame_ms.orbit.sample": "step2:before-release:frame_cpu_avg_ms"}
+    },
+    {
+      "name": "tex-1",
+      "script": "crates/app/e2e/tex-1.json",
+      "needs": ["target/tex/scene.glb"],
+      "picks": {"first_present_ms.textured": "metrics:first_present_ms"}
+    },
+    {
+      "name": "heavy-edit",
+      "script": "crates/app/e2e/heavy-edit.json",
+      "needs": ["target/stress-nested.glb"],
+      "picks": {
+        "first_present_ms.parts100k": "metrics:first_present_ms",
+        "frame_ms.orbit.parts100k": "step3:before-release:frame_cpu_avg_ms",
+        "dragframe_ms.nested50k": "step10:before-release:frame_cpu_avg_ms",
+        "dragbytes.nested50k": "step10:before-release--step10:press:uploaded_bytes",
+        "edit_ms.commit-transform": "after-drag:edit_commit_ms",
+        "edit_ms.undo-transform": "undo-transform:undo_redo_ms",
+        "edit_ms.delete-50001": "delete-50001:edit_commit_ms",
+        "edit_ms.undo-delete-50001": "undo-delete-50001:undo_redo_ms",
+        "edit_ms.duplicate-50001": "duplicate-50001:edit_commit_ms",
+        "edit_ms.undo-duplicate-50001": "undo-duplicate-50001:undo_redo_ms",
+        "edit_ms.add-shape": "add-shape:edit_commit_ms",
+        "edit_ms.undo-add-shape": "undo-add-shape:undo_redo_ms",
+        "history_bytes.100-transforms": "after-100-transforms:history_bytes"
+      }
+    }
+  ]
+}

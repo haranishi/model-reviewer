@@ -1,0 +1,17 @@
+{
+  "timeout_secs": 30,
+  "steps": [
+    { "op": "open_model", "path": "../../../assets/samples/review-sample.glb" },
+    { "op": "wait_idle" },
+    { "op": "click_widget", "name": "toolbar.export" },
+    { "op": "click_widget", "name": "export.format.stl" },
+    { "op": "sample", "label": "書き出しの小窓", "frames": 20 },
+    { "op": "screenshot", "path": "stl-out-panel.png" },
+    { "op": "click_widget", "name": "export.close" },
+    { "op": "export_stl", "path": "guide-cart.stl", "unit": "mm", "up": "z" },
+    { "op": "wait_idle" },
+    { "op": "sample", "label": "書き出しの結果", "frames": 30 },
+    { "op": "screenshot", "path": "stl-out-result.png" },
+    { "op": "quit" }
+  ]
+}

@@ -19,6 +19,10 @@ pub const FLAG_MIRRORED: u32 = 2;
 /// インスタンスのフラグ。MASK の材質で基本色の透明度が閾値より小さい描画。画像の有無に
 /// かかわらず（画像の透明度は 1 以下なので）どの画素も閾値に届かず、シェーダーが描かない。
 pub const FLAG_CUT_OUT: u32 = 4;
+/// インスタンスのフラグ。選択の範囲のうち、描画の定数（`FrameParams::selected`）に入らなかった分の
+/// 部品に付ける印。シェーダーは、定数の範囲か、この印で、強調・輪郭・変形中の差分を決める。
+/// 作り直した直後のインスタンスには付いていない（描画器が `FrameParams::others` から付け直す）。
+pub const FLAG_PICKED: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -74,6 +78,63 @@ impl InstanceList {
         out
     }
 
+    /// いくつもの範囲をまとめて引く。指すインスタンスは、範囲を1つずつ `selected_ranges` に渡して
+    /// 集めたものと同じ（並びは位置の順で、隣り合う範囲は1つにまとめる）。手間は選ばれた
+    /// インスタンスの数で決まり、「範囲の数 × まとまりの数」にならない。
+    pub fn selected_ranges_many<'a>(
+        &self,
+        ranges: impl IntoIterator<Item = &'a Range<u32>>,
+    ) -> Vec<(u32, Range<u32>)> {
+        let count = self.node_starts.len().saturating_sub(1) as u32;
+        let mut picked: Vec<u32> = Vec::new();
+        for range in ranges {
+            let start = range.start.min(count) as usize;
+            let end = (range.end.min(count) as usize).max(start);
+            if let (Some(&a), Some(&b)) = (self.node_starts.get(start), self.node_starts.get(end)) {
+                picked.extend_from_slice(&self.slots[a as usize..b as usize]);
+            }
+        }
+        picked.sort_unstable();
+        picked.dedup();
+        let mut out: Vec<(u32, Range<u32>)> = Vec::new();
+        let mut batches = self.batches.iter().peekable();
+        for at in picked {
+            // まとまりはインスタンスの位置の順に並ぶ。
+            while batches.next_if(|batch| batch.instances.end <= at).is_some() {}
+            let Some(batch) = batches.peek() else {
+                break;
+            };
+            match out.last_mut() {
+                Some((_, last)) if last.end == at && batch.instances.start < at => last.end += 1,
+                _ => out.push((batch.prim, at..at + 1)),
+            }
+        }
+        out
+    }
+
+    /// `nodes` の部品のインスタンスに印（`FLAG_PICKED`）を付けるか外す。値が変わったインスタンスの
+    /// 位置を `changed` に足す（GPUには送らない）。非表示の部品はインスタンスを持たない。
+    pub fn set_picked(&mut self, nodes: &Range<u32>, on: bool, changed: &mut Vec<u32>) {
+        let count = self.node_starts.len().saturating_sub(1) as u32;
+        let start = nodes.start.min(count) as usize;
+        let end = nodes.end.min(count).max(nodes.start.min(count)) as usize;
+        let (Some(&a), Some(&b)) = (self.node_starts.get(start), self.node_starts.get(end)) else {
+            return;
+        };
+        for &slot in &self.slots[a as usize..b as usize] {
+            let flags = &mut self.raw[slot as usize].ids[1];
+            let next = if on {
+                *flags | FLAG_PICKED
+            } else {
+                *flags & !FLAG_PICKED
+            };
+            if next != *flags {
+                *flags = next;
+                changed.push(slot);
+            }
+        }
+    }
+
     /// `nodes`（`NodeId` の連続範囲）の部品のインスタンスの位置。範囲の外は切り詰める。
     pub fn node_slots(&self, nodes: &Range<u32>) -> &[u32] {
         let count = self.node_starts.len().saturating_sub(1) as u32;
@@ -84,6 +145,35 @@ impl InstanceList {
             _ => &[],
         }
     }
+}
+
+/// 印を付ける範囲が `old` から `new` に替わったときに、書き直す範囲と値（真なら付ける）。どちらも
+/// 昇順で重ならない並び。両方に入っている部品と、どちらにも入っていない部品は出さない。
+pub fn picked_diff(old: &[Range<u32>], new: &[Range<u32>]) -> Vec<(Range<u32>, bool)> {
+    // 範囲の端を小さい順に並べ、端と端の間ごとに「前は入っていたか」「今は入っているか」を比べる。
+    let mut points: Vec<u32> = old
+        .iter()
+        .chain(new)
+        .flat_map(|range| [range.start, range.end])
+        .collect();
+    points.sort_unstable();
+    points.dedup();
+    let inside = |list: &[Range<u32>], at: u32| {
+        let index = list.partition_point(|range| range.end <= at);
+        list.get(index).is_some_and(|range| range.start <= at)
+    };
+    let mut out: Vec<(Range<u32>, bool)> = Vec::new();
+    for pair in points.windows(2) {
+        let (was, now) = (inside(old, pair[0]), inside(new, pair[0]));
+        if was == now {
+            continue;
+        }
+        match out.last_mut() {
+            Some((last, on)) if last.end == pair[0] && *on == now => last.end = pair[1],
+            _ => out.push((pair[0]..pair[1], now)),
+        }
+    }
+    out
 }
 
 /// 表示されている部品のインスタンスを作る。2回の走査で数えてから詰め、部品ごとの確保をしない。
@@ -399,6 +489,7 @@ mod tests {
             bounds: Aabb::empty(),
             stats: ModelStats::default(),
             warnings: Vec::new(),
+            source: Default::default(),
         })
     }
 

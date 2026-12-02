@@ -53,6 +53,8 @@ MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p model-reviewer
 python3 scripts/release/package.py macos target/release/model-reviewer THIRD-PARTY-LICENSES target/local-package
 ```
 
+`package.py` also compares the archive with the 0.1.0 release: it fails when the archive is larger than the 0.1.0 size times the ratio of the current stage in `scripts/release/size-baseline.json` (1.03 for stage A). A single-architecture macOS archive has no 0.1.0 counterpart, so its size is printed but not judged. `python3 scripts/release/package.py --selftest` checks the limit arithmetic.
+
 The verified archive is in `dist/` under the output directory. Add `--keep-unpacked` to keep the checked extraction in a new `unpacked/` directory. The macOS archive name reflects the architectures in the supplied executable.
 
 Distribution PRs and manual runs build the archives and check their extraction. The macOS hosted smoke test must open the bundled GLB and capture it. Windows and Linux attempt the same check on hosted displays and retain diagnostics when rendering is unavailable. A push of the matching version tag additionally attaches the three archives and SHA256SUMS to a draft release. A maintainer publishes the draft.

@@ -180,6 +180,8 @@ fn frame(eye: Vec3, perspective: bool) -> FrameParams {
         view_proj: proj * view,
         eye,
         selected: None,
+        others: Default::default(),
+        primary: None,
         clear: [0.0, 0.0, 0.0, 1.0],
         display: DisplayMode::Faces,
         grid: Default::default(),

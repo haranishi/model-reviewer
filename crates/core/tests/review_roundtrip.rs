@@ -56,6 +56,7 @@ fn review_model() -> Model {
             ..ModelStats::default()
         },
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 

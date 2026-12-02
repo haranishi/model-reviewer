@@ -334,6 +334,121 @@ fn export(s: &mut Session, to: &Path) {
     });
 }
 
+/// 複数を選んで貼る・大きさを変える・外す。どれも根の全部に当たり、履歴の1回分になる。
+/// 親と子が両方選ばれていれば、親の部分木に1回だけ当たる。
+#[test]
+fn paste_size_and_remove_apply_to_every_selected_root() {
+    let (wheel, arm, tip, lamp) = (NodeId(3), NodeId(9), NodeId(10), NodeId(11));
+    let mut s = opened("multi", &sample_glb(), wheel.0);
+    // 車輪・腕・腕の先（腕の子）を選ぶ。根は車輪と腕。
+    s.apply(Command::SelectToggle(arm));
+    s.apply(Command::SelectToggle(tip));
+    let before = [looks(&s, wheel), looks(&s, arm), looks(&s, lamp)];
+    paste(&mut s, png("multi"));
+    assert_eq!(s.history.len(), 1);
+    assert!(looks(&s, wheel).iter().all(|l| l.tex.is_some()));
+    assert!(looks(&s, arm).iter().all(|l| l.tex.is_some()));
+    assert_eq!(looks(&s, lamp), before[2]);
+    assert_eq!(s.doc.as_ref().unwrap().images().count(), 1);
+    // 画像の欄は、根の全部を数える（1枚）。
+    let view = model_reviewer::session::texture_view(&s).unwrap();
+    assert!(view.has_image && view.has_box);
+    let pasted = [looks(&s, wheel), looks(&s, arm)];
+    // 取り消すと全部が戻り、選択も貼る前の3個に戻る。
+    s.apply(Command::Undo);
+    assert_eq!(
+        [looks(&s, wheel), looks(&s, arm)],
+        [before[0].clone(), before[1].clone()]
+    );
+    assert_eq!(s.picked_sorted(), [wheel, arm, tip]);
+    assert_eq!(s.selection, Some(tip));
+    s.apply(Command::Redo);
+    assert_eq!([looks(&s, wheel), looks(&s, arm)], pasted);
+
+    // 大きさ: 根の全部の箱形の投影が同じ大きさになる。
+    s.apply(Command::SetTextureSize(0.25));
+    assert_eq!(s.history.len(), 2);
+    let view = model_reviewer::session::texture_view(&s).unwrap();
+    assert!((view.world_size.unwrap() - 0.25).abs() < 1.0e-6);
+    // 外す: 根の全部から外れる。
+    s.apply(Command::RemoveTexture);
+    assert_eq!(s.history.len(), 3);
+    assert!(looks(&s, wheel).iter().all(|l| l.tex.is_none()));
+    assert!(looks(&s, arm).iter().all(|l| l.tex.is_none()));
+    s.apply(Command::Undo);
+    s.apply(Command::Undo);
+    assert_eq!([looks(&s, wheel), looks(&s, arm)], pasted);
+}
+
+/// 頂点の UV で貼る部品は、大きさが 0 でも貼れる（箱形の倍率は要らない）。前は、この部品だけを
+/// 飛ばして、残りに貼ったうえで成功と出した。
+#[test]
+fn paste_reaches_uv_parts_whose_size_is_zero() {
+    use model_reviewer_core::gizmo::decompose;
+    use model_reviewer_core::texture::UvMap;
+
+    // 1つずつは確定できる倍率（Z を 1e-20）を3段重ねて、行列式を 0 にする。
+    let flatten = |s: &mut Session, key| {
+        let mut target = key;
+        for _ in 0..3 {
+            let doc = s.doc.as_ref().unwrap();
+            let id = doc.id_of(target).unwrap();
+            let mut trs = decompose(&doc.node(id).unwrap().local).unwrap();
+            trs.scale.z = 1.0e-20;
+            s.apply(Command::Select(Some(id)));
+            s.apply(Command::CommitLocal(trs));
+            assert!(s.status_text.contains("確定しました"), "{}", s.status_text);
+            s.apply(Command::Group);
+            let doc = s.doc.as_ref().unwrap();
+            let parent = doc.node(doc.id_of(target).unwrap()).unwrap().parent;
+            target = doc.key(parent.expect("まとめ役")).unwrap();
+        }
+        let doc = s.doc.as_ref().unwrap();
+        let world = doc.world(doc.id_of(key).unwrap());
+        assert_eq!(world.matrix3.determinant(), 0.0);
+    };
+
+    // 箱形で貼る部品（UV が無い）の大きさが 0 なら、一部だけに貼らず、理由を出して全部を断る。
+    let mut s = cube();
+    let flat_key = s.doc.as_ref().unwrap().key(s.selection.unwrap()).unwrap();
+    flatten(&mut s, flat_key);
+    s.apply(Command::AddShape(ShapeKind::Cube));
+    let flat = s.doc.as_ref().unwrap().id_of(flat_key).unwrap();
+    s.apply(Command::SelectToggle(flat));
+    let rev = s.history.doc_rev();
+    s.apply(Command::PasteTexture(png("flat-box")));
+    CountingImages::default().finish(&mut s);
+    assert!(
+        s.status_text.contains("大きさが 0 の部品"),
+        "{}",
+        s.status_text
+    );
+    assert_eq!(s.history.doc_rev(), rev);
+
+    let mut s = opened(
+        "flat-uv",
+        &textured_quad_glb(&TexturedOptions::default()),
+        0,
+    );
+    let quad_key = s.doc.as_ref().unwrap().key(NodeId(0)).unwrap();
+    flatten(&mut s, quad_key);
+    s.apply(Command::AddShape(ShapeKind::Cube));
+    let cube_key = s.doc.as_ref().unwrap().key(s.selection.unwrap()).unwrap();
+    let quad = s.doc.as_ref().unwrap().id_of(quad_key).unwrap();
+    s.apply(Command::SelectToggle(quad));
+    paste(&mut s, png("flat-uv"));
+    let doc = s.doc.as_ref().unwrap();
+    let tex_of = |key| {
+        let id = doc.id_of(key).unwrap();
+        *doc.tex_use(looks(&s, id)[0].tex.unwrap()).unwrap()
+    };
+    let (on_quad, on_cube) = (tex_of(quad_key), tex_of(cube_key));
+    assert!(on_cube.image.is_some());
+    assert_eq!(on_quad.image, on_cube.image, "大きさ 0 の部品にも貼る");
+    assert!(matches!(on_quad.map, UvMap::Vertex { .. }));
+    assert!(matches!(on_cube.map, UvMap::Box { .. }));
+}
+
 #[test]
 fn paste_applies_to_selection_and_descendants() {
     let arm = NodeId(9);
@@ -503,6 +618,35 @@ fn paste_rejects_invalid_files_and_full_budget() {
         assert!(s.doc.as_ref().unwrap().images().next().is_none());
         assert!(sink.started.is_empty() && !s.opened_files().contains(&path));
     }
+}
+
+/// 取り消しの記録に入らず断った貼り付けは、足した画像・貼り方・保持バイト数を文書に残さない。
+/// 残ると、成功した貼り付けが無いまま保持の上限（256 MiB）が埋まる。
+#[test]
+fn a_refused_paste_leaves_no_image_behind() {
+    use model_reviewer_core::history::History;
+    let mut s = cube();
+    s.history = History::with_limits(1, 1);
+    for _ in 0..3 {
+        s.apply(Command::PasteTexture(png("refused")));
+        CountingImages::default().finish(&mut s);
+        assert!(
+            s.status_text.contains("画像の変更を確定できませんでした"),
+            "{}",
+            s.status_text
+        );
+        let doc = s.doc.as_ref().unwrap();
+        assert_eq!(doc.held_image_bytes(), 0);
+        assert_eq!((doc.images().count(), doc.tex_uses().count()), (0, 0));
+        assert!(s.history.is_empty());
+    }
+    // 断った後も、ふつうの貼り付けはできる。画像は1枚だけ持つ。
+    s.history = History::default();
+    paste(&mut s, png("refused"));
+    let doc = s.doc.as_ref().unwrap();
+    assert_eq!((doc.images().count(), doc.tex_uses().count()), (1, 1));
+    assert!(doc.held_image_bytes() > 0);
+    assert!(selected_tex(&s).image.is_some());
 }
 
 #[test]

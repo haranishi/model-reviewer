@@ -13,13 +13,17 @@ use crate::command::Command;
 use crate::session::Session;
 use model_reviewer_core::camera::ZOOM_EXP_PER_PX;
 use model_reviewer_core::gizmo::Tool;
+use model_reviewer_core::measure::{MeasureMode, MeasurePoint};
 use model_reviewer_core::snap::SnapKind;
-use model_reviewer_core::units::UnitLabel;
+use model_reviewer_core::units::{UnitLabel, format_distance};
 
 use super::empty;
 use super::gizmo_view::{self, GizmoViewInput};
 use super::ids;
-use super::measure_view::{self, MeasureViewInput, SnapCandidate, SnapMarks};
+use super::measure_panel;
+use super::measure_view::{
+    self, FigurePoint, MeasureFigureInput, MeasureViewInput, SnapCandidate, SnapMarks,
+};
 use super::overlay;
 use super::reg;
 use super::section_bar::{self, SectionBarInput};
@@ -58,6 +62,9 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
     overlay::show(ui, session, rect, out);
     if session.model.is_some() {
         let (input, marks) = measure_input(session, rect);
+        if let Some(figure) = figure_input(session, rect) {
+            measure_view::show_figure(ui, &figure);
+        }
         measure_view::show_with(ui, &input, &marks);
         let section = session.section.and_then(|plane| {
             Some(SectionBarInput {
@@ -83,22 +90,111 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
 /// 計測の点のワールドの位置（1点目・2点目の順）。変形中は、動かしている部品の点に差分の行列を
 /// 掛ける（線と距離が部品と一緒に動く）。部品が無いか有限でなければ `None`。
 pub fn measure_worlds(session: &Session) -> [Option<glam::Vec3>; 2] {
-    let Some(doc) = session.doc.as_ref() else {
+    if session.measurement.mode != MeasureMode::Distance {
+        // 角度と円は `figure_worlds` で読む。距離の線と値は出さない。
         return [None, None];
+    }
+    [session.measurement.first, session.measurement.second]
+        .map(|point| measure_world(session, point?))
+}
+
+/// 角度と円の点のワールドの位置（置いた順に3つまで）。距離の計測では全部 `None`。
+/// 変形中の扱いは `measure_worlds` と同じ。
+pub fn figure_worlds(session: &Session) -> [Option<glam::Vec3>; 3] {
+    let measurement = &session.measurement;
+    if measurement.mode == MeasureMode::Distance {
+        return [None; 3];
+    }
+    let third = measurement.third.map(|(point, _)| point);
+    [measurement.first, measurement.second, third].map(|point| measure_world(session, point?))
+}
+
+fn measure_world(session: &Session, point: MeasurePoint) -> Option<glam::Vec3> {
+    let doc = session.doc.as_ref()?;
+    let id = doc.id_of(point.node)?;
+    let node = doc.node(id)?;
+    let world = node.world.transform_point3(point.local);
+    let world = match session.transform.as_ref() {
+        Some(transform) if session.transform_moves(id) => transform.delta.transform_point3(world),
+        _ => world,
     };
-    [session.measurement.first, session.measurement.second].map(|point| {
-        let point = point?;
-        let id = doc.id_of(point.node)?;
-        let node = doc.node(id)?;
-        let world = node.world.transform_point3(point.local);
-        let world = match session.transform.as_ref() {
-            Some(transform) if transform.nodes.contains(&id.0) => {
-                transform.delta.transform_point3(world)
-            }
-            _ => world,
+    world.is_finite().then_some(world)
+}
+
+/// 角度の弧の半径（短い腕に対する比）と、弧・輪の線分の数。
+const ARC_RATIO: f32 = 0.25;
+const ARC_SEGMENTS: usize = 16;
+pub const RING_SEGMENTS: usize = 48;
+
+/// 角度と円の、3Dビューに重ねる図の入力。距離の計測では `None`。視点の後ろの点と、端が
+/// 視点の後ろにある線分は描かない。値は表示の単位で文字にする。
+pub fn figure_input(session: &Session, rect: egui::Rect) -> Option<MeasureFigureInput> {
+    let mode = session.measurement.mode;
+    if mode == MeasureMode::Distance {
+        return None;
+    }
+    let worlds = figure_worlds(session);
+    let kinds = session.measurement.placed();
+    let mut input = MeasureFigureInput::default();
+    for (index, world) in worlds.iter().enumerate() {
+        let Some(world) = world else {
+            continue;
         };
-        world.is_finite().then_some(world)
-    })
+        let Some(pos) = world_to_pos(session, *world, rect) else {
+            continue;
+        };
+        input.points.push(FigurePoint {
+            pos,
+            kind: kinds.get(index).map(|(_, kind)| *kind).unwrap_or_default(),
+            faded: session.section.is_some_and(|plane| plane.cuts(*world)),
+        });
+    }
+    let project = |world: glam::Vec3| world_to_pos(session, world, rect);
+    let mut chain = |points: &[glam::Vec3], closed: bool| {
+        let count = points.len();
+        let last = if closed {
+            count
+        } else {
+            count.saturating_sub(1)
+        };
+        for i in 0..last {
+            if let Some(segment) = project(points[i]).zip(project(points[(i + 1) % count])) {
+                input.segments.push([segment.0, segment.1]);
+            }
+        }
+    };
+    match (mode, worlds) {
+        (MeasureMode::Angle, [Some(a), Some(vertex), c]) => {
+            chain(&[a, vertex], false);
+            if let Some(c) = c {
+                chain(&[vertex, c], false);
+                if let Ok(angle) = model_reviewer_core::measure::angle_deg(a, vertex, c) {
+                    let radius = a.distance(vertex).min(c.distance(vertex)) * ARC_RATIO;
+                    let arc =
+                        model_reviewer_core::measure::angle_arc(a, vertex, c, radius, ARC_SEGMENTS);
+                    chain(&arc, false);
+                    input.label =
+                        project(vertex).map(|pos| (pos, measure_panel::format_angle(angle)));
+                }
+            }
+        }
+        (MeasureMode::Circle, [Some(a), Some(b), Some(c)]) => {
+            if let Ok(circle) = model_reviewer_core::measure::circle_through(a, b, c) {
+                chain(&circle.ring(RING_SEGMENTS), true);
+                input.center = project(circle.center);
+                let text = format!(
+                    "直径 {}",
+                    format_distance(
+                        session.units.to_display(circle.diameter),
+                        session.units.shown()
+                    )
+                );
+                input.label = input.center.map(|pos| (pos, text));
+            }
+        }
+        _ => {}
+    }
+    Some(input)
 }
 
 fn view_aspect(rect: egui::Rect) -> f32 {
@@ -253,10 +349,12 @@ fn gizmo(ui: &mut egui::Ui, session: &Session, rect: egui::Rect, out: &mut Vec<C
         rect,
         active: transform.and_then(|t| t.handle()),
         readout,
+        // 根が2つ以上のときの拡大は、全体を同じ倍率で拡大するハンドルだけ。
+        uniform_scale_only: session.selection_roots().len() > 1,
     };
     let suffix = units.display.map(UnitLabel::suffix);
     gizmo_view::show_with(ui, &input, suffix, out);
-    let shapes = model_reviewer_core::gizmo::layout(input.tool, &input.frame);
+    let shapes = gizmo_view::shapes(&input);
     ui.input(|i| i.pointer.hover_pos())
         .filter(|p| rect.contains(*p))
         .is_some_and(|p| {
@@ -396,11 +494,19 @@ fn collect_pointer(
             push_zoom(ui, rect, out);
         }
     }
+    // クリックかドラッグかは egui が決める（押して、決まった距離より動かさずに離したときだけ
+    // クリック。動かし始めた押下は、離してもクリックにならない）。Shift は「選択に足す」で、
+    // Shift とドラッグ（平行移動）とは、この判定で分かれる。
     if response.clicked_by(egui::PointerButton::Primary)
         && let Some(pos) = response.interact_pointer_pos()
         && let Some(ndc) = pos_to_ndc(pos, rect)
     {
-        out.push(Command::ViewClick { ndc });
+        let add = super::click_modifiers(ui).shift;
+        out.push(if add {
+            Command::ViewClickAdd { ndc }
+        } else {
+            Command::ViewClick { ndc }
+        });
     }
 }
 

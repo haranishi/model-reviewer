@@ -12,12 +12,13 @@
 //! 覚えるため）。中身は文書の中にあるので、履歴に二重に持たない。
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use glam::Affine3A;
 
-use crate::doc::{DocError, Document, DrawLook, NodeKey, Place, Remap, Subtree};
+use crate::doc::{Cut, DocError, Document, DrawLook, GONE, Moved, NodeKey, Place, Remap, Subtree};
 use crate::review::{Annotation, ReviewState, SavedView};
-use crate::scene::NodeId;
+use crate::scene::{NodeId, SceneRead};
 
 /// 上限の初期値（実測で見直す）。
 pub const DEFAULT_BYTE_LIMIT: u64 = 64 * 1024 * 1024;
@@ -84,6 +85,25 @@ pub enum Edit {
         before: Vec<DrawLook>,
         after: Vec<DrawLook>,
     },
+    /// 2個以上の部分木の削除を、1回の作り直しで行う（`Document::remove_subtrees`）。根が1つの
+    /// 削除は `Remove` を使う。`remove_many_request` で作って `History::execute` に渡す。
+    RemoveMany {
+        cuts: Vec<Cut>,
+    },
+    /// 2個以上の部分木の挿入（複製）を、1回の作り直しで行う。`cuts` は `at` の昇順。
+    InsertMany {
+        cuts: Vec<Cut>,
+    },
+    /// 親の付け替え。まとめる・ばらす・行のドラッグが使う。部分木は写さない。
+    MoveNodes {
+        to: Place,
+        moved: Vec<Moved>,
+    },
+    Rename {
+        key: NodeKey,
+        before: Arc<str>,
+        after: Arc<str>,
+    },
 }
 
 impl Edit {
@@ -92,6 +112,12 @@ impl Edit {
         let heap = match self {
             Self::SetLocal { .. } | Self::SetVisible { .. } => 0,
             Self::Insert { piece, .. } | Self::Remove { piece, .. } => piece.bytes(),
+            Self::RemoveMany { cuts } | Self::InsertMany { cuts } => cuts
+                .iter()
+                .map(|cut| std::mem::size_of::<Cut>() as u64 + cut.piece.bytes())
+                .sum(),
+            Self::MoveNodes { moved, .. } => (moved.len() * std::mem::size_of::<Moved>()) as u64,
+            Self::Rename { before, after, .. } => (before.len() + after.len()) as u64,
             Self::ShowAll { hidden } => (hidden.len() * std::mem::size_of::<NodeKey>()) as u64,
             Self::AddNote(note) | Self::RemoveNote { note, .. } => note.note.text.len() as u64,
             Self::EditNote { before, after, .. } => (before.len() + after.len()) as u64,
@@ -115,16 +141,45 @@ impl Edit {
                 | Self::Remove { .. }
                 | Self::SetColors { .. }
                 | Self::SetLooks { .. }
+                | Self::RemoveMany { .. }
+                | Self::InsertMany { .. }
+                | Self::MoveNodes { .. }
+                | Self::Rename { .. }
         )
     }
 
     /// 表示・注釈・視点を変えるか（レビューの版を進めるか）。挿入と削除は、表示の設定と
-    /// 注釈も動かすので両方を変える。変形と見た目はレビューを変えない。
+    /// 注釈も動かすので両方を変える。変形と見た目はレビューを変えない。親の付け替えと名前も
+    /// 変えない（表示の設定と注釈は部品に付いたまま動く）。
     pub fn changes_review(&self) -> bool {
         !matches!(
             self,
-            Self::SetLocal { .. } | Self::SetColors { .. } | Self::SetLooks { .. }
+            Self::SetLocal { .. }
+                | Self::SetColors { .. }
+                | Self::SetLooks { .. }
+                | Self::MoveNodes { .. }
+                | Self::Rename { .. }
         )
+    }
+
+    /// `keys` の部分木（互いに重ならない根）をまとめて削除する `Edit`。`History::execute` に
+    /// 渡すと、取り除いた中身と場所が埋まる。鍵が1つでも無ければ `None`。
+    pub fn remove_many_request(doc: &Document, keys: &[NodeKey]) -> Option<Self> {
+        let cuts = keys
+            .iter()
+            .map(|key| {
+                let node = doc.node(doc.id_of(*key)?)?.clone();
+                Some(Cut {
+                    at: 0,
+                    parent: None,
+                    piece: Subtree {
+                        nodes: vec![node],
+                        ..Subtree::default()
+                    },
+                })
+            })
+            .collect::<Option<Vec<Cut>>>()?;
+        Some(Self::RemoveMany { cuts })
     }
 
     /// `key` の部分木を削除する `Edit`。`History::execute` に渡すと、取り除いた中身
@@ -144,13 +199,32 @@ impl Edit {
     }
 }
 
+/// 取り消し・やり直しのあとで選ぶ部品。1個までは鍵をそのまま持ち、複数のときだけ並びを
+/// 別に確保する（`Step` の大きさを、選択が1個だった頃と同じ 80 バイトに保つ）。
+#[derive(Clone, Debug, PartialEq)]
+enum Reselect {
+    None,
+    One(NodeKey),
+    Many(Box<Reselection>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Reselection {
+    /// 基準の部品。
+    primary: Option<NodeKey>,
+    /// 選ぶ並び（選んだ順。基準が最後）。
+    keys: Vec<NodeKey>,
+    /// やり直しのあとで選ぶ並び（操作が作った部品や、中から出した部品）。空なら `primary` の1個。
+    after: Vec<NodeKey>,
+}
+
 /// 1回分の操作。版の番号は `History::push` が振る。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub label: &'static str,
     pub edits: Vec<Edit>,
     /// 取り消し・やり直しのあとで選ぶ部品。
-    pub select: Option<NodeKey>,
+    select: Reselect,
     rev: u64,
     /// 積む前の文書の版とレビューの版（取り消しで戻す値）。
     before_doc_rev: u64,
@@ -162,16 +236,89 @@ impl Step {
         Self {
             label,
             edits,
-            select,
+            select: select.map_or(Reselect::None, Reselect::One),
             rev: 0,
             before_doc_rev: 0,
             before_review_rev: 0,
         }
     }
 
+    /// 取り消し・やり直しのあとで選ぶ並び（選んだ順）を付ける。基準は `new` に渡した部品のまま。
+    /// 並びが基準1個だけ（または空で基準も無い）なら、何も足さない。
+    pub fn with_selection(mut self, keys: Vec<NodeKey>) -> Self {
+        let primary = self.select();
+        let single = match keys.as_slice() {
+            [] => primary.is_none(),
+            [only] => primary == Some(*only),
+            _ => false,
+        };
+        if !single {
+            self.select = Reselect::Many(Box::new(Reselection {
+                primary,
+                keys,
+                after: Vec::new(),
+            }));
+        }
+        self
+    }
+
+    /// やり直しのあとで選ぶ並びを付ける（ばらして出した部品の全部）。複製は付けない
+    /// （やり直しの後は基準の写し1個、という今までの決まりを保つ）。
+    /// 1個以下なら、`new` に渡した部品を選ぶのと同じなので、何も足さない。
+    pub fn with_selection_after(mut self, after: Vec<NodeKey>) -> Self {
+        if after.len() < 2 {
+            return self;
+        }
+        let primary = self.select();
+        if let Reselect::Many(many) = &mut self.select {
+            many.after = after;
+        } else {
+            self.select = Reselect::Many(Box::new(Reselection {
+                primary,
+                keys: Vec::new(),
+                after,
+            }));
+        }
+        self
+    }
+
+    /// 取り消し・やり直しのあとで選ぶ部品（複数のときは基準の部品）。
+    pub fn select(&self) -> Option<NodeKey> {
+        match &self.select {
+            Reselect::None => None,
+            Reselect::One(key) => Some(*key),
+            Reselect::Many(many) => many.primary,
+        }
+    }
+
+    /// 取り消し・やり直しのあとで選ぶ並び。`with_selection` で付けていなければ空。
+    pub fn selection(&self) -> &[NodeKey] {
+        match &self.select {
+            Reselect::Many(many) => &many.keys,
+            _ => &[],
+        }
+    }
+
+    /// やり直しのあとで選ぶ並び。`with_selection_after` で付けていなければ空。
+    pub fn selection_after(&self) -> &[NodeKey] {
+        match &self.select {
+            Reselect::Many(many) => &many.after,
+            _ => &[],
+        }
+    }
+
     /// 履歴の上限に数える大きさ（バイトの見積もり）。
     pub fn bytes(&self) -> u64 {
-        std::mem::size_of::<Self>() as u64 + self.edits.iter().map(Edit::bytes).sum::<u64>()
+        let selection = match &self.select {
+            Reselect::Many(many) => {
+                std::mem::size_of::<Reselection>()
+                    + (many.keys.len() + many.after.len()) * std::mem::size_of::<NodeKey>()
+            }
+            _ => 0,
+        };
+        std::mem::size_of::<Self>() as u64
+            + selection as u64
+            + self.edits.iter().map(Edit::bytes).sum::<u64>()
     }
 
     fn changes_document(&self) -> bool {
@@ -205,6 +352,13 @@ pub struct Applied {
     /// 表示状態が変わった。
     pub visibility: bool,
     pub select: Option<NodeKey>,
+    /// 取り消し・やり直しのあとで選ぶ並び（`Step::with_selection`）。空なら `select` の1個だけ。
+    pub selection: Vec<NodeKey>,
+    /// やり直しのあとで選ぶ並び（`Step::with_selection_after`）。空なら `select` の1個だけ。
+    pub selection_after: Vec<NodeKey>,
+    /// まとめた構造変更（`RemoveMany`・`InsertMany`・`MoveNodes`）を適用した回数。番号のずれは
+    /// `remaps` に入らないので、選択と下書きは鍵から引き直す。
+    pub batches: u32,
     /// 適用の後の文書の版とレビューの版。
     pub doc_rev: u64,
     pub review_rev: u64,
@@ -293,6 +447,15 @@ impl History {
         review: &mut ReviewState,
     ) -> Result<(Applied, Pushed), DocError> {
         let mut applied = apply_step(&mut step, true, doc, review)?;
+        // 1回分だけで記録の上限を超える操作は、取り消せなくなるので行わない。大きさは反映して
+        // 初めて決まる（消した枝の中身を持つ）ので、反映した分を戻して断る。戻せなかった
+        // ときだけ、前の決まり（積んで履歴を空にする）に従う。
+        if step.bytes() > self.byte_limit
+            && self.step_limit > 0
+            && apply_step(&mut step, false, doc, review).is_ok()
+        {
+            return Err(DocError::OverHistoryLimit);
+        }
         let pushed = self.push(step);
         applied.doc_rev = self.doc_rev;
         applied.review_rev = self.review_rev;
@@ -312,6 +475,8 @@ impl History {
                 applied.review_rev = self.review_rev;
                 self.bytes += step.bytes();
                 self.redo.push(step);
+                // 戻すと1回分の大きさが変わることがある（消した枝の中身を持ち直す）。
+                self.evict();
                 Some(applied)
             }
             Err(_) => {
@@ -400,11 +565,14 @@ impl History {
         step.map_or_else(Vec::new, |step| {
             step.edits
                 .iter()
-                .filter_map(|edit| match (edit, back) {
+                .flat_map(|edit| match (edit, back) {
                     (Edit::Insert { piece, .. }, true) | (Edit::Remove { piece, .. }, false) => {
-                        piece.root_key()
+                        piece.root_key().into_iter().collect::<Vec<_>>()
                     }
-                    _ => None,
+                    (Edit::InsertMany { cuts }, true) | (Edit::RemoveMany { cuts }, false) => {
+                        cuts.iter().filter_map(|cut| cut.piece.root_key()).collect()
+                    }
+                    _ => Vec::new(),
                 })
                 .collect()
         })
@@ -434,6 +602,16 @@ impl History {
             self.undo.drain(..drop_count);
             self.bytes = total;
         }
+        // 取り消しの列を空にしても収まらないときは、やり直しの列を遠い順に捨てる。
+        let mut drop_redo = 0;
+        while drop_redo < self.redo.len() && total > self.byte_limit {
+            total = total.saturating_sub(self.redo[drop_redo].bytes());
+            drop_redo += 1;
+        }
+        if drop_redo > 0 {
+            self.redo.drain(..drop_redo);
+            self.bytes = total;
+        }
     }
 }
 
@@ -446,7 +624,9 @@ fn apply_step(
     review: &mut ReviewState,
 ) -> Result<Applied, DocError> {
     let mut applied = Applied {
-        select: step.select,
+        select: step.select(),
+        selection: step.selection().to_vec(),
+        selection_after: step.selection_after().to_vec(),
         label: step.label,
         ..Applied::default()
     };
@@ -462,8 +642,14 @@ fn apply_step(
             for &back in order[..done].iter().rev() {
                 let _ = apply_edit(&mut step.edits[back], !forward, doc, review, &mut scratch);
             }
+            if !applied.touched.is_empty() || !scratch.touched.is_empty() {
+                doc.refresh_bounds();
+            }
             return Err(error);
         }
+    }
+    if !applied.touched.is_empty() {
+        doc.refresh_bounds();
     }
     Ok(applied)
 }
@@ -479,7 +665,8 @@ fn apply_edit(
     match edit {
         Edit::SetLocal { key, before, after } => {
             let target = if forward { *after } else { *before };
-            let range = doc.set_local(*key, target)?;
+            // 全体の境界は `apply_step` が最後に1回だけ作り直す。
+            let range = doc.set_local_keeping_bounds(*key, target)?;
             out.touched.push(range);
         }
         Edit::Insert { at, piece } => {
@@ -590,6 +777,39 @@ fn apply_edit(
                 out.recolored.push(range);
             }
         }
+        Edit::RemoveMany { cuts } => {
+            if forward {
+                remove_cuts(doc, review, cuts, out)?;
+            } else {
+                insert_cuts(doc, review, cuts, out)?;
+            }
+        }
+        Edit::InsertMany { cuts } => {
+            if forward {
+                insert_cuts(doc, review, cuts, out)?;
+            } else {
+                remove_cuts(doc, review, cuts, out)?;
+            }
+        }
+        Edit::MoveNodes { to, moved } => {
+            let batch = doc.move_subtrees(*to, moved, forward)?;
+            let old = review.visibility.own_flags();
+            let mut own = vec![true; doc.node_count()];
+            for (flag, &new) in old.iter().zip(&batch.new_of_old) {
+                if let Some(slot) = own.get_mut(new as usize) {
+                    *slot = *flag;
+                }
+            }
+            review.visibility.replace(doc, own);
+            review.renumber(&batch.new_of_old);
+            out.structure = true;
+            out.visibility = true;
+            out.batches += 1;
+        }
+        Edit::Rename { key, before, after } => {
+            let target = if forward { after } else { before };
+            doc.set_name(*key, Arc::clone(target))?;
+        }
         Edit::RemoveView { index, view } => {
             if forward {
                 if !review.remove_view(view.id) {
@@ -611,6 +831,130 @@ fn keyed_to_note(doc: &Document, note: &KeyedNote) -> Result<Annotation, DocErro
         node,
         ..note.note.clone()
     })
+}
+
+/// `cuts` の根の鍵の部分木をまとめて取り除き、中身（部品の表・表示の設定・注釈）と場所を
+/// `cuts` に入れる。
+fn remove_cuts(
+    doc: &mut Document,
+    review: &mut ReviewState,
+    cuts: &mut Vec<Cut>,
+    out: &mut Applied,
+) -> Result<(), DocError> {
+    let keys = cuts
+        .iter()
+        .map(|cut| cut.piece.root_key().ok_or(DocError::InvalidPiece))
+        .collect::<Result<Vec<NodeKey>, DocError>>()?;
+    let batch = doc.remove_subtrees(&keys)?;
+    let mut full = batch.value;
+    let ranges: Vec<Range<u32>> = full
+        .iter()
+        .map(|cut| cut.at..cut.at + cut.piece.nodes.len() as u32)
+        .collect();
+    let old_own = review.visibility.own_flags();
+    for (cut, range) in full.iter_mut().zip(&ranges) {
+        cut.piece.visible_own = old_own
+            .get(range.start as usize..range.end as usize)
+            .map_or_else(|| vec![true; range.len()], <[bool]>::to_vec);
+    }
+    // 注釈は、取り出す前の並びでの位置と一緒に、付いていた部分木へ分ける。
+    let mut kept = Vec::with_capacity(review.annotations.len());
+    for (index, mut note) in std::mem::take(&mut review.annotations)
+        .into_iter()
+        .enumerate()
+    {
+        let slot = ranges.partition_point(|range| range.end <= note.node.0);
+        match ranges.get(slot) {
+            Some(range) if range.contains(&note.node.0) => {
+                note.node = NodeId(note.node.0 - range.start);
+                full[slot].piece.annotations.push((index, note));
+            }
+            _ => kept.push(note),
+        }
+    }
+    review.annotations = kept;
+    let own: Vec<bool> = old_own
+        .iter()
+        .zip(&batch.new_of_old)
+        .filter(|(_, new)| **new != GONE)
+        .map(|(flag, _)| *flag)
+        .collect();
+    review.visibility.replace(doc, own);
+    review.renumber(&batch.new_of_old);
+    *cuts = full;
+    out.structure = true;
+    out.visibility = true;
+    out.batches += 1;
+    Ok(())
+}
+
+/// `cuts` をまとめて入れ、表示の設定と注釈を戻す。成功したら、各 `piece` は根の1件だけになる。
+fn insert_cuts(
+    doc: &mut Document,
+    review: &mut ReviewState,
+    cuts: &mut Vec<Cut>,
+    out: &mut Applied,
+) -> Result<(), DocError> {
+    let stubs: Vec<Cut> = cuts
+        .iter()
+        .map(|cut| Cut {
+            at: cut.at,
+            parent: cut.parent,
+            piece: stub_of(&cut.piece),
+        })
+        .collect();
+    let mut extras = Vec::with_capacity(cuts.len());
+    let mut full = std::mem::take(cuts);
+    for cut in &mut full {
+        extras.push((
+            cut.at,
+            cut.piece.nodes.len(),
+            std::mem::take(&mut cut.piece.visible_own),
+            std::mem::take(&mut cut.piece.annotations),
+        ));
+    }
+    let batch = match doc.insert_subtrees(full) {
+        Ok(batch) => batch,
+        Err((error, mut back)) => {
+            for (cut, (_, _, own, notes)) in back.iter_mut().zip(extras) {
+                cut.piece.visible_own = own;
+                cut.piece.annotations = notes;
+            }
+            *cuts = back;
+            return Err(error);
+        }
+    };
+    let mut own = vec![true; doc.node_count()];
+    for (flag, &new) in review.visibility.own_flags().iter().zip(&batch.new_of_old) {
+        if let Some(slot) = own.get_mut(new as usize) {
+            *slot = *flag;
+        }
+    }
+    review.renumber(&batch.new_of_old);
+    let mut notes = Vec::new();
+    for (at, len, piece_own, piece_notes) in extras {
+        if piece_own.len() == len
+            && let Some(slots) = own.get_mut(at as usize..at as usize + len)
+        {
+            slots.copy_from_slice(&piece_own);
+        }
+        for (index, mut note) in piece_notes {
+            note.node = NodeId(at + note.node.0);
+            notes.push((index, note));
+        }
+    }
+    review.visibility.replace(doc, own);
+    // 位置の小さい順に戻すと、取り出す前の並びになる。
+    notes.sort_by_key(|(index, _)| *index);
+    for (index, note) in notes {
+        let restored = review.insert_annotation_at(index, note);
+        debug_assert!(restored, "取り除いた注釈の番号は空いている");
+    }
+    *cuts = stubs;
+    out.structure = true;
+    out.visibility = true;
+    out.batches += 1;
+    Ok(())
 }
 
 fn remove_note(review: &mut ReviewState, id: u64) -> Result<(), DocError> {
@@ -859,15 +1203,14 @@ mod tests {
     }
 
     #[test]
-    fn oversized_recolor_runs_and_clears_history() {
+    fn oversized_recolor_is_refused_without_changes() {
         let mut doc = sample();
         let mut review = ReviewState::new(&doc);
         let mut history = History::with_limits(64, 10);
-        let (_, pushed) = history
-            .execute(recolor(&doc, NodeKey(0)), &mut doc, &mut review)
-            .unwrap();
-        assert_eq!(pushed, Pushed::ClearedTooLarge);
+        let before = doc.subtree_colors(NodeKey(2)).unwrap();
+        let refused = history.execute(recolor(&doc, NodeKey(0)), &mut doc, &mut review);
+        assert_eq!(refused.err(), Some(DocError::OverHistoryLimit));
         assert!(!history.can_undo());
-        assert_eq!(doc.subtree_colors(NodeKey(2)).unwrap()[0][0], PAINT[0]);
+        assert_eq!(doc.subtree_colors(NodeKey(2)).unwrap(), before);
     }
 }

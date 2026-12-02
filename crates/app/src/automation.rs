@@ -12,12 +12,13 @@
 //! ビュー座標は部品矩形の中の 0〜1。角度の状態は `OrbitCamera` のラジアンのまま書く。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use model_reviewer_core::scene::{NodeId, SceneRead};
 use serde_json::{Value, json};
 
 use crate::command::{Command, LaunchArgs};
@@ -34,7 +35,9 @@ mod script;
 mod state;
 
 use script::load_script;
-use state::{elapsed_ms, format_secs, save_png, state_value, values_match, write_json};
+use state::{
+    elapsed_ms, format_secs, save_png, state_value, values_match, write_json, write_state,
+};
 
 #[cfg(test)]
 mod tests;
@@ -137,6 +140,11 @@ enum Op {
     LoadReview(PathStep),
     SaveReview(PathStep),
     ExportGlb(PathStep),
+    /// STL の写しを書く。単位・向き・範囲は省略できる（mm・Z が上・見えている全部）。
+    ExportStl {
+        path: PathStep,
+        choice: crate::command::StlChoice,
+    },
     PasteTexture(PathStep),
     WaitIdle,
     DragView {
@@ -162,14 +170,19 @@ enum Op {
     HoverView {
         at: [f32; 2],
     },
+    /// 登録した名前の部品の中心を押す。`modifiers` は一覧の行の Shift・Cmd とクリックに使う
+    /// （省略すると修飾キーなし）。
     ClickWidget {
         name: String,
+        modifiers: egui::Modifiers,
     },
     /// 登録した名前の部品の中心から、`delta`（画面のポイント）だけドラッグする。押す前に1フレーム
     /// その位置へポインタを置く（触れてから現れる操作域、たとえばハンドルが押下を受けられるように）。
+    /// `to` に別の部品の名前を書くと、`delta` の代わりに、その部品の中心まで運ぶ（一覧の行から行へ）。
     DragWidget {
         name: String,
         delta: [f32; 2],
+        to: Option<String>,
         button: egui::PointerButton,
         modifiers: egui::Modifiers,
         frames: u32,
@@ -193,6 +206,20 @@ enum Op {
         path: PathStep,
         tolerance: f64,
     },
+    /// 部品を番号でまとめて選ぶ（`first` から `step` おきに `count` 個）。一覧の範囲選択と同じ
+    /// `Command::SelectRows` を積む。一覧は見えている行しか描かないので、重いモデルで多数を
+    /// 選ぶ測定に使う。
+    SelectParts {
+        first: u32,
+        count: u32,
+        step: u32,
+    },
+    /// 状態の1か所（JSON ポインタ）が、手順に書いた値と同じこと。
+    AssertValue {
+        pointer: String,
+        equals: Value,
+        tolerance: f64,
+    },
     Quit,
 }
 
@@ -203,6 +230,7 @@ impl Op {
             Self::LoadReview(_) => "load_review",
             Self::SaveReview(_) => "save_review",
             Self::ExportGlb(_) => "export_glb",
+            Self::ExportStl { .. } => "export_stl",
             Self::PasteTexture(_) => "paste_texture",
             Self::WaitIdle => "wait_idle",
             Self::DragView { .. } => "drag_view",
@@ -217,6 +245,8 @@ impl Op {
             Self::DumpState(_) => "dump_state",
             Self::Sample { .. } => "sample",
             Self::AssertState { .. } => "assert_state_equals",
+            Self::AssertValue { .. } => "assert_state_value",
+            Self::SelectParts { .. } => "select_parts",
             Self::Quit => "quit",
         }
     }
@@ -276,6 +306,8 @@ struct ScriptRun {
     inject_pending: bool,
     staged: Vec<egui::Event>,
     waiting_note: Option<String>,
+    /// `quit` か手順の終わりで、進んでいる書き出しを待った。
+    waited_export: bool,
     /// `click_widget` が前の回に見た部品の位置。
     settling: Option<egui::Rect>,
     /// `type_text` が前の回に入力位置を見たか。
@@ -289,9 +321,16 @@ struct ScriptRun {
     started: Instant,
 }
 
+/// 終了報告のファイル名（`--out` の直下）。
+const REPORT_NAME: &str = "report.json";
+
 pub struct Automation {
     active: bool,
     out_dir: Option<PathBuf>,
+    /// 手順のファイル。出力と終了報告が置き換えないように覚える。
+    script_path: Option<PathBuf>,
+    /// 手順が読む入力（`script_inputs`）。出力と終了報告が置き換えないように覚える。
+    inputs: Vec<PathBuf>,
     error: Option<String>,
     run: Option<ScriptRun>,
     saw_hook: bool,
@@ -308,6 +347,8 @@ impl Automation {
         let mut automation = Self {
             active: launch.script.is_some(),
             out_dir: launch.out.clone(),
+            script_path: launch.script.clone(),
+            inputs: launch.keymap.iter().cloned().collect(),
             error: None,
             run: None,
             saw_hook: false,
@@ -325,8 +366,20 @@ impl Automation {
             return automation;
         };
         match load_script(&script, &out) {
-            Ok(run) => automation.run = Some(run),
+            Ok(run) => {
+                automation.inputs.extend(script_inputs(&run));
+                automation.run = Some(run);
+            }
             Err(err) => automation.error = Some(err),
+        }
+        // 終了報告が入力を置き換える手順は、1つも進めずに断る（報告も書かない）。
+        let report = out.join(REPORT_NAME);
+        if automation.error.is_none() && automation.is_input_file(&report) {
+            automation.run = None;
+            automation.error = Some(format!(
+                "終了報告（report.json）の書き先が、手順が読むファイルと同じです: {}",
+                report.display()
+            ));
         }
         automation
     }
@@ -518,7 +571,12 @@ impl Automation {
                 .as_ref()
                 .is_some_and(|run| run.index >= run.steps.len())
             {
-                self.succeed(session);
+                // 手順の終わりも `quit` と同じ。書き出しの途中では終わらない。
+                match self.wait_for_export(session) {
+                    Ok(true) => {}
+                    Ok(false) => self.succeed(session),
+                    Err(err) => self.fail(session, err),
+                }
                 return;
             }
             self.arm_clock();
@@ -566,11 +624,18 @@ impl Automation {
                 self.mark_ok();
             }
             Op::SaveReview(path) => {
-                session.apply(Command::SaveReview(self.resolve(&path)?));
+                session.apply(Command::SaveReview(self.resolve_output(&path)?));
                 self.mark_ok();
             }
             Op::ExportGlb(path) => {
-                session.apply(Command::ExportGlb(self.resolve(&path)?));
+                session.apply(Command::ExportGlb(self.resolve_export(&path)?));
+                self.mark_ok();
+            }
+            Op::ExportStl { path, choice } => {
+                session.apply(Command::ExportStl {
+                    path: self.resolve_export(&path)?,
+                    choice,
+                });
                 self.mark_ok();
             }
             Op::PasteTexture(path) => {
@@ -620,6 +685,7 @@ impl Automation {
             Op::DragWidget {
                 name,
                 delta,
+                to,
                 button,
                 modifiers,
                 frames,
@@ -640,7 +706,16 @@ impl Automation {
                     return Ok(());
                 }
                 let from = rect.center();
-                let to = from + egui::vec2(delta[0], delta[1]);
+                let to = match &to {
+                    Some(target) => match widget_rect(ctx, target) {
+                        Some(rect) => rect.center(),
+                        None => {
+                            self.note(format!("{target} がありません"));
+                            return Ok(());
+                        }
+                    },
+                    None => from + egui::vec2(delta[0], delta[1]),
+                };
                 if let Some(run) = &mut self.run {
                     run.drag = Some(Drag {
                         from,
@@ -682,7 +757,7 @@ impl Automation {
                 };
                 self.queue(vec![egui::Event::PointerMoved(pos)]);
             }
-            Op::ClickWidget { name } => {
+            Op::ClickWidget { name, modifiers } => {
                 let Some(rect) = widget_rect(ctx, &name) else {
                     self.note(format!("{name} がありません"));
                     return Ok(());
@@ -701,7 +776,7 @@ impl Automation {
                 self.queue(click_events(
                     rect.center(),
                     egui::PointerButton::Primary,
-                    egui::Modifiers::NONE,
+                    modifiers,
                 ));
             }
             Op::TypeText { text } => {
@@ -723,7 +798,8 @@ impl Automation {
                 self.queue(key_events(key, modifiers));
             }
             Op::Screenshot(path) => {
-                let resolved = self.resolve(&path)?;
+                let resolved = self.resolve_output(&path)?;
+                session.check_output_path(&resolved)?;
                 let slot = Arc::new(Mutex::new(None));
                 let writer = Arc::clone(&slot);
                 ctx.request_screenshot(move |image| {
@@ -739,8 +815,8 @@ impl Automation {
                 }
             }
             Op::DumpState(path) => {
-                let resolved = self.resolve(&path)?;
-                write_json(&resolved, &state_value(session))?;
+                let resolved = self.resolve_output(&path)?;
+                write_state(&resolved, session)?;
                 self.mark_ok();
             }
             Op::AssertState { path, tolerance } => {
@@ -752,6 +828,31 @@ impl Automation {
                 let actual = state::comparable(state_value(session));
                 let expected = state::comparable(expected);
                 values_match(&actual, &expected, tolerance, "$")?;
+                self.mark_ok();
+            }
+            Op::SelectParts { first, count, step } => {
+                let total = session.doc.as_ref().map_or(0, |doc| doc.node_count()) as u64;
+                let last = u64::from(first) + u64::from(count.saturating_sub(1)) * u64::from(step);
+                if count == 0 || last >= total {
+                    return Err(format!(
+                        "select_parts: 部品 {first}〜{last} が文書にありません（部品は {total} 個）"
+                    ));
+                }
+                let ids: Vec<NodeId> = (0..count).map(|i| NodeId(first + i * step)).collect();
+                let primary = NodeId(last as u32);
+                session.apply(Command::SelectRows { ids, primary });
+                self.mark_ok();
+            }
+            Op::AssertValue {
+                pointer,
+                equals,
+                tolerance,
+            } => {
+                let state = state::state_value_for(session, &pointer);
+                let actual = state
+                    .pointer(&pointer)
+                    .ok_or_else(|| format!("状態に {pointer} がありません"))?;
+                values_match(actual, &equals, tolerance, &pointer)?;
                 self.mark_ok();
             }
             Op::Sample { label, frames } => {
@@ -775,6 +876,11 @@ impl Automation {
                 self.mark_ok();
             }
             Op::Quit => {
+                // 書き出しの途中で閉じない（保存先ができない・一時ファイルが残る）。終わるか、
+                // やめた後始末が済むまで待つ。
+                if self.wait_for_export(session)? {
+                    return Ok(());
+                }
                 self.mark_ok();
                 self.finish(session, true);
             }
@@ -807,6 +913,70 @@ impl Automation {
             PathBase::Out => &run.out_dir,
         };
         Ok(base.join(&path.path))
+    }
+
+    /// 出力（状態・画像・レビュー・書き出し）の保存先。手順のファイル自身と、終了報告の書き先
+    /// （`--out/report.json`。終了のときに報告が置き換える）は、手順の出力先にできない。
+    fn resolve_export(&self, path: &PathStep) -> Result<PathBuf, String> {
+        let resolved = self.resolve(path)?;
+        if self.is_script_file(&resolved) || self.is_report_file(&resolved) {
+            return Err(format!(
+                "手順のファイルと終了報告（report.json）へは書けません: {}",
+                path.path
+            ));
+        }
+        Ok(resolved)
+    }
+
+    /// 状態・画像・レビューの保存先。上に加えて、手順が読むファイル（`script_inputs`）へも
+    /// 書けない。GLB・STL の書き出しは、作業の側が開いた・受け付けた入力を画面と同じ文で断る
+    /// （断られた後も手順を続けられる）ので、ここでは止めない。
+    fn resolve_output(&self, path: &PathStep) -> Result<PathBuf, String> {
+        let resolved = self.resolve_export(path)?;
+        if self.is_input_file(&resolved) {
+            return Err(format!(
+                "手順が読むファイルへは書けません（先に書き出したものは開き直せます）: {}",
+                path.path
+            ));
+        }
+        Ok(resolved)
+    }
+
+    fn is_script_file(&self, path: &Path) -> bool {
+        self.script_path
+            .as_ref()
+            .is_some_and(|script| crate::exporter::same_file_or_name(script, path))
+    }
+
+    fn is_report_file(&self, path: &Path) -> bool {
+        self.out_dir
+            .as_ref()
+            .is_some_and(|out| crate::exporter::same_file_or_name(&out.join(REPORT_NAME), path))
+    }
+
+    /// 手順が読む入力（モデル・レビュー・貼る画像・照合の正解・`--keymap`）か。
+    fn is_input_file(&self, path: &Path) -> bool {
+        self.inputs
+            .iter()
+            .any(|input| crate::exporter::same_file_or_name(input, path))
+    }
+
+    /// 終了報告を書いてよいか。報告も出力の1つなので、手順の出力と同じ確かめを通す（開いた・
+    /// 読み込み中のファイル、保存したレビュー、手順のファイル自身を置き換えない）。
+    fn check_report_path(&self, session: &Session, report: &Path) -> Result<(), String> {
+        if self.is_script_file(report) {
+            return Err(format!(
+                "終了報告の書き先が手順のファイルと同じです: {}",
+                report.display()
+            ));
+        }
+        if self.is_input_file(report) {
+            return Err(format!(
+                "終了報告の書き先が、手順が読むファイルと同じです: {}",
+                report.display()
+            ));
+        }
+        session.check_output_path(report)
     }
 
     /// いま届いたドラッグのフレームで性能値を残すなら、その名前。
@@ -983,6 +1153,31 @@ impl Automation {
         self.finish(session, cfg!(target_os = "macos"));
     }
 
+    /// 書き出しが進んでいる間は真を返し、次のフレームでもう一度見る。待った書き出しが失敗で
+    /// 終わっていたら、理由を返す（始めた時点で成功にした手順を、成功のまま終わらせない）。
+    fn wait_for_export(&mut self, session: &Session) -> Result<bool, String> {
+        if session.is_exporting() {
+            self.note("書き出しが終わるのを待っています");
+            if let Some(run) = &mut self.run {
+                run.waited_export = true;
+            }
+            return Ok(true);
+        }
+        let waited = self
+            .run
+            .as_mut()
+            .is_some_and(|run| std::mem::take(&mut run.waited_export));
+        if waited {
+            let failure = session
+                .export_error()
+                .or(session.export_copy_error.as_deref());
+            if let Some(message) = failure {
+                return Err(format!("書き出しに失敗しました: {message}"));
+            }
+        }
+        Ok(false)
+    }
+
     fn finish(&mut self, session: &Session, force_close: bool) {
         if self.finished {
             return;
@@ -1102,11 +1297,60 @@ impl Automation {
             "steps": steps,
             "samples": self.run.as_ref().map(|run| run.samples.clone()).unwrap_or_default(),
             "metrics": metrics::report_value(&session.metrics),
+            "lazy": metrics::lazy_value(
+                &session.metrics,
+                self.gpu_stats.map_or(0, |stats| stats.picked_flag_writes),
+                self.gpu_stats.map_or(0, |stats| stats.dim_outline_pipelines),
+            ),
         });
-        if let Err(err) = write_json(&out.join("report.json"), &body) {
-            eprintln!("自動操作: {err}");
+        let report = out.join(REPORT_NAME);
+        let written = self
+            .check_report_path(session, &report)
+            .and_then(|()| write_json(&report, &body));
+        if let Err(err) = written {
+            // 報告が無いと、呼んだ側は成功と見分けられない。終了コードを失敗にする。
+            eprintln!("自動操作: 終了報告を書けませんでした: {err}");
+            set_exit_code(1);
         }
     }
+}
+
+/// 手順が、それより前のステップで書いていないのに読むファイル（モデル・レビュー・貼る画像・
+/// 照合の正解）。手順の出力と終了報告は、これを置き換えられない。先に書き出してから開き直す
+/// ファイルは、手順が作ったものなので入れない。名前の大文字小文字は区別しない。
+fn script_inputs(run: &ScriptRun) -> Vec<PathBuf> {
+    let mut inputs = Vec::new();
+    let mut written: Vec<PathBuf> = Vec::new();
+    for step in &run.steps {
+        let (path, reads) = match &step.op {
+            Op::OpenModel { path, .. }
+            | Op::LoadReview(path)
+            | Op::PasteTexture(path)
+            | Op::AssertState { path, .. } => (path, true),
+            Op::SaveReview(path)
+            | Op::ExportGlb(path)
+            | Op::ExportStl { path, .. }
+            | Op::Screenshot(path)
+            | Op::DumpState(path) => (path, false),
+            _ => continue,
+        };
+        if !script::is_plain_relative(&path.path) {
+            continue;
+        }
+        let resolved = match path.base {
+            PathBase::Script => run.script_dir.join(&path.path),
+            PathBase::Out => run.out_dir.join(&path.path),
+        };
+        if !reads {
+            written.push(resolved);
+        } else if !written
+            .iter()
+            .any(|earlier| crate::exporter::same_file_or_name(earlier, &resolved))
+        {
+            inputs.push(resolved);
+        }
+    }
+    inputs
 }
 
 impl ScriptRun {

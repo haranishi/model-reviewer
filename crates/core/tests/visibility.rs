@@ -39,6 +39,7 @@ fn family() -> Model {
             ..ModelStats::default()
         },
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 
@@ -110,6 +111,7 @@ fn without_child_a() -> Model {
             ..ModelStats::default()
         },
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 
@@ -171,4 +173,39 @@ fn set_many_recomputes_once() {
     vis.set_many(&model, [NodeId(1)], true);
     assert!(vis.effective(NodeId(2)));
     assert!(!vis.is_empty());
+}
+
+#[test]
+fn setting_one_part_only_looks_at_its_own_branch() {
+    // 親の無い部品を4万個。1個ずつ隠して、1個ずつ戻す。部品ごとに全体を作り直すと 16 億回の
+    // 計算になり、数十秒かかる。枝だけなら一瞬で終わる。
+    const COUNT: u32 = 40_000;
+    let mut model = family();
+    model.nodes = (0..COUNT)
+        .map(|index| node("部品", index, None, index + 1))
+        .collect();
+    let mut vis = Visibility::all_visible(model.nodes.len());
+    let started = std::time::Instant::now();
+    for index in 0..COUNT {
+        vis.set(&model, NodeId(index), false);
+    }
+    assert_eq!(vis.hidden_own().count(), COUNT as usize);
+    assert!((0..COUNT).all(|index| !vis.effective(NodeId(index))));
+    for index in 0..COUNT {
+        vis.set(&model, NodeId(index), true);
+    }
+    assert!((0..COUNT).all(|index| vis.effective(NodeId(index))));
+    let took = started.elapsed();
+    assert!(took.as_secs() < 3, "{took:?}");
+
+    // 枝の中は今までどおり。親を隠すと子孫が落ち、隣の枝は変わらない。
+    let model = family();
+    let mut vis = Visibility::all_visible(model.nodes.len());
+    vis.set(&model, NodeId(2), false);
+    vis.set(&model, NodeId(1), false);
+    vis.set(&model, NodeId(1), true);
+    assert!(vis.effective(NodeId(1)) && !vis.effective(NodeId(2)));
+    assert!(vis.effective(NodeId(3)));
+    vis.set(&model, NodeId(0), false);
+    assert!(!vis.effective(NodeId(3)) && vis.own(NodeId(3)));
 }

@@ -1,0 +1,39 @@
+{
+  "launch": [],
+  "script": [
+    {
+      "name": "heavy-multi",
+      "script": "crates/app/e2e/heavy-multi.json",
+      "needs": ["target/stress.glb"],
+      "picks": {
+        "dragframe_ms.range1000": "step10:before-release:frame_cpu_avg_ms",
+        "dragframe_ms.sparse1000": "step20:before-release:frame_cpu_avg_ms",
+        "dragbytes.range1000.press": "step10:press:uploaded_bytes",
+        "dragbytes.range1000.end": "step10:before-release:uploaded_bytes",
+        "dragbytes.sparse1000.press": "step20:press:uploaded_bytes",
+        "dragbytes.sparse1000.end": "step20:before-release:uploaded_bytes",
+        "multi_ms.commit-range": "range-moved:edit_commit_ms",
+        "multi_ms.undo-range": "range-undo-move:undo_redo_ms",
+        "multi_ms.commit-sparse": "sparse-moved:edit_commit_ms",
+        "multi_ms.duplicate": "duplicate-1000:edit_commit_ms",
+        "multi_ms.delete": "delete-1000:edit_commit_ms",
+        "multi_ms.undo-delete": "undo-delete-1000:undo_redo_ms",
+        "multi_ms.undo-duplicate": "undo-duplicate-1000:undo_redo_ms",
+        "multi_ms.group": "group-1000:edit_commit_ms",
+        "multi_ms.ungroup": "ungroup-1000:edit_commit_ms",
+        "multi_ms.undo-ungroup": "undo-ungroup-1000:undo_redo_ms",
+        "multi_ms.undo-group": "undo-group-1000:undo_redo_ms"
+      }
+    },
+    {
+      "name": "heavy-stl",
+      "script": "crates/app/e2e/heavy-stl.json",
+      "needs": ["target/stress-nested.glb"],
+      "picks": {
+        "stl_ms.write": "metrics:stl_write_ms",
+        "stl_ms.inspect": "metrics:stl_inspect_ms",
+        "stl_bytes.mem_growth": "metrics:stl_mem_growth"
+      }
+    }
+  ]
+}

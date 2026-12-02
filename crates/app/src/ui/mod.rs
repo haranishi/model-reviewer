@@ -9,12 +9,14 @@ use crate::command::{Command, PanelKind};
 use crate::keymap::Platform;
 use crate::session::Session;
 
+pub mod align;
 pub mod annotations;
 pub mod color;
 pub mod details;
 pub mod dialogs;
 pub mod dims;
 pub mod empty;
+pub mod export_panel;
 pub mod gizmo_view;
 pub mod help;
 pub mod ids;
@@ -97,6 +99,8 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) -> [u3
     let platform = Platform::current();
     if session.dialog.is_some() {
         dialogs::show(ui, session, out);
+    } else if session.export_panel {
+        export_panel::show(ui, &export_panel::input(session), out);
     } else if session.keys.open {
         let input = keys::KeysInput {
             rows: keys::build_rows(&session.keymap, platform),
@@ -167,7 +171,16 @@ fn parts_panel(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                 inspector::show(ui, &inspector_input(session), out);
                 if let Some(view) = dims.as_ref() {
                     separator(ui);
+                    // 「床に置く」は「寸法」の見出しの行の右に重ねる（高さを足さない）。
+                    let top_right = egui::pos2(ui.max_rect().right() - 8.0, ui.cursor().min.y);
                     dims::show(ui, view, out);
+                    let input = align_input(session);
+                    align::floor_button(ui, top_right, &input, out);
+                    // 「そろえる」は、複数を選んでいる間だけ。数値の欄が出ない分の場所に収まる。
+                    if input.picked > 1 {
+                        separator(ui);
+                        align::show(ui, &input, out);
+                    }
                 }
                 if let Some(view) = &color {
                     separator(ui);
@@ -181,9 +194,23 @@ fn parts_panel(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                 }
                 if measuring(session) {
                     separator(ui);
-                    measure_panel::show(ui, &measure_panel_input(session), out);
+                    measure_panel::show_with(
+                        ui,
+                        &measure_panel_input(session),
+                        &measure_figure(session),
+                        out,
+                    );
                 }
             });
+    }
+}
+
+/// 「そろえる」と「床に置く」の入力。
+pub fn align_input(session: &Session) -> align::AlignInput {
+    align::AlignInput {
+        picked: session.picked_count(),
+        roots: session.selection_roots().len(),
+        locked: session.edits_locked(),
     }
 }
 
@@ -191,9 +218,18 @@ fn measuring(session: &Session) -> bool {
     session.model.is_some() && session.tool == model_reviewer_core::gizmo::Tool::Measure
 }
 
-/// 「計測」に空ける高さ（見出し、説明の1行、距離・3つの差・2点の種類の6行）。
+/// 「計測」に空ける高さ（見出し、種類のボタン、説明の1行、距離・3つの差・2点の種類の6行）。
+/// 円は行が1つ多い（直径・中心の3つ・3点の種類の7行）。
 fn measure_height(session: &Session) -> f32 {
-    if measuring(session) { 196.0 } else { 0.0 }
+    use model_reviewer_core::measure::MeasureMode;
+    if !measuring(session) {
+        return 0.0;
+    }
+    let rows = match session.measurement.mode {
+        MeasureMode::Circle => 22.0,
+        _ => 0.0,
+    };
+    196.0 + measure_panel::MODE_HEIGHT + 6.0 + rows
 }
 
 /// 「計測」の入力。距離と差は、変形中なら動かしている部品と一緒に動いた値（3Dの線と同じ）。
@@ -213,6 +249,28 @@ pub fn measure_panel_input(session: &Session) -> measure_panel::MeasurePanelInpu
         points,
         kinds: session.measurement.kinds,
         units: session.units,
+    }
+}
+
+/// 「計測」の種類と、角度・円の分。値は、変形中なら動かしている部品と一緒に動いた値。
+pub fn measure_figure(session: &Session) -> measure_panel::MeasureFigure {
+    use model_reviewer_core::measure::{MeasureMode, angle_deg, circle_through};
+    let measurement = &session.measurement;
+    let mode = measurement.mode;
+    let three = match viewport::figure_worlds(session) {
+        [Some(a), Some(b), Some(c)] => Some((a, b, c)),
+        _ => None,
+    };
+    measure_panel::MeasureFigure {
+        mode,
+        points: measurement.placed().len() as u8,
+        third_kind: measurement.third.map(|(_, kind)| kind).unwrap_or_default(),
+        angle: three
+            .filter(|_| mode == MeasureMode::Angle)
+            .map(|(a, b, c)| angle_deg(a, b, c)),
+        circle: three
+            .filter(|_| mode == MeasureMode::Circle)
+            .map(|(a, b, c)| circle_through(a, b, c)),
     }
 }
 
@@ -254,6 +312,18 @@ pub fn inspector_input(session: &Session) -> inspector::InspectorInput {
             doc_rev,
         };
     };
+    // 複数を選んでいる間は、数値の欄の代わりに数を出す（移動・回転・拡大はハンドルとキーで行う）。
+    let count = session.picked_count();
+    if count > 1 {
+        return inspector::InspectorInput {
+            node: Some(node.key),
+            value: inspector::InspectorValue::Disabled(format!(
+                "{} 個を選択",
+                status::grouped(count as u64)
+            )),
+            doc_rev,
+        };
+    }
     // 編集できない理由そのものは状態欄に出る。ここは欄が押せないことだけを短く伝える。
     let value = if session.is_exporting() {
         inspector::InspectorValue::Disabled(LOCKED_EXPORT.to_owned())
@@ -280,6 +350,28 @@ pub const LOCKED_EXPORT: &str = "書き出しが終わると数値を変えら�
 
 /// 位置・回転・大きさに分けられない部品の理由（要件7.4）。
 pub const SKEWED: &str = "傾いた拡大を含むため数値では変えられません。ハンドルでは動かせます";
+
+/// このフレームのクリック（主ボタンを離した入力）に付いていた修飾キー。離した入力そのものの値を
+/// 読む。フレームの終わりの修飾キーの状態は、同じフレームに押下・離す・修飾キーを離す、が続けて
+/// 届くと（自動操作や速い操作）、クリックのときの値と違うことがある。
+pub(crate) fn click_modifiers(ui: &egui::Ui) -> egui::Modifiers {
+    ui.input(|input| {
+        input
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or(input.modifiers)
+    })
+}
 
 pub fn reg(name: &str, response: &egui::Response) {
     let rect = response.rect;

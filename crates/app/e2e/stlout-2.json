@@ -1,0 +1,30 @@
+{
+  "timeout_secs": 60,
+  "steps": [
+    {"op": "open_model", "path": "stlout-1.stl", "relative_to": "out", "stl_unit": "mm", "stl_up": "z"},
+    {"op": "wait_idle"},
+    {"op": "assert_state_value", "pointer": "/source_kind", "equals": "stl"},
+    {"op": "assert_state_value", "pointer": "/triangles", "equals": 524},
+    {"op": "click_view", "at": [0.5, 0.5]},
+    {"op": "dump_state", "path": "stlout-2-open.json"},
+    {"op": "screenshot", "path": "stlout-2-open.png"},
+    {"op": "assert_state_value", "pointer": "/selection_dims/extent", "equals": [2.353541, 1.781141, 1.957561], "tolerance": 1e-5},
+
+    {"op": "export_stl", "path": "stlout-1.stl"},
+    {"op": "wait_idle"},
+    {"op": "sample", "label": "開いたSTLへの書き出しを断った後", "frames": 20},
+    {"op": "screenshot", "path": "stlout-2-refused.png"},
+    {"op": "assert_state_value", "pointer": "/export_copy", "equals": null},
+    {"op": "assert_state_value", "pointer": "/export_copy_error", "equals": "開いたファイルへは書き出せません。別の名前を選んでください。"},
+    {"op": "click_widget", "name": "dialog.cancel"},
+    {"op": "assert_state_equals", "path": "stlout-2-open.json", "relative_to": "out"},
+
+    {"op": "export_stl", "path": "stlout-2-again.stl", "selected_only": true},
+    {"op": "wait_idle"},
+    {"op": "click_widget", "name": "dialog.cancel"},
+    {"op": "assert_state_value", "pointer": "/export_copy/triangles", "equals": 524},
+    {"op": "assert_state_value", "pointer": "/export_copy/selected_only", "equals": true},
+    {"op": "assert_state_value", "pointer": "/export_copy/size", "equals": [2353.541, 1957.561, 1781.141], "tolerance": 0.01},
+    {"op": "assert_state_value", "pointer": "/doc_unsaved", "equals": false},    {"op": "quit"}
+  ]
+}

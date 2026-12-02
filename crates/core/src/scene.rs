@@ -28,6 +28,18 @@ pub struct Primitive {
     pub has_normals: bool,
 }
 
+impl Primitive {
+    /// 面が使う頂点の位置（面の並びの順。同じ頂点を何度も返す）。1つの頂点の控えを複数の描画で
+    /// 分け合うファイルでは、`vertices` に、この描画が使わない頂点が入る。外形や座標の確かめは
+    /// `vertices` ではなく、こちらで行う。番号が範囲の外なら飛ばす。
+    pub fn used_positions(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
+        self.indices
+            .iter()
+            .filter_map(|index| self.vertices.get(*index as usize))
+            .map(|vertex| vertex.position)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Draw {
     pub prim: PrimId,
@@ -150,6 +162,40 @@ pub struct Model {
     pub bounds: Aabb,
     pub stats: ModelStats,
     pub warnings: Vec<LoadWarning>,
+    /// ファイルから読んだ、編集の可否に関わる事実。STL と新規の文書では空。
+    pub source: SourceFacts,
+}
+
+/// 読み込んだファイルについての事実。`Model` に項目を足すときは、ここへ足す（`Model` を手で
+/// 組み立てている所を直さずに済む）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceFacts {
+    /// 親を替えられないノード（ファイルの中の番号。昇順）。スキンを持つノード・骨・
+    /// アニメーションの対象。
+    pub fixed_parents: Vec<u32>,
+    /// 再生すると自分の位置・回転・大きさが変わりうるノード（ファイルの中の番号。昇順）。骨と、
+    /// 位置・回転・大きさのアニメーションの対象。子孫はこの動きを継ぐ。モーフの重みだけの
+    /// 対象とスキンを持つだけのノードは、自分の変形が変わらないので入れない。
+    pub moving_nodes: Vec<u32>,
+    /// スキンごとの骨。付け替えの後も、1つのスキンの骨が共通の根を持つかを確かめるのに使う。
+    pub skins: Vec<SkinJoints>,
+    /// 開いたシーンのほかのシーンからも届くノード（ファイルの中の番号。昇順）。この中の
+    /// ノードの子の並びを変えると、編集していないシーンから部品が消える・現れる。
+    pub other_scene_nodes: Vec<u32>,
+    /// 開いたシーンのほかのシーンの根（ファイルの中の番号。昇順）。この中のノードに親を付ける
+    /// と、そのシーンは親のあるノードを根に持つことになり、そこから読んだ位置も変わる。
+    pub other_scene_roots: Vec<u32>,
+    /// 名前・変形・子のほかにデータを持つノード（ファイルの中の番号。昇順）。カメラ・メッシュ
+    /// （線や点だけで、描く形が無いものも）・スキン・拡張・`extras`。空のまとめ役ではない。
+    pub payload_nodes: Vec<u32>,
+}
+
+/// 1つのスキンの骨（ファイルの中の番号）。glTF は、1つのスキンの骨が共通の根を持つことと、
+/// `skeleton` があればその下にあることを求める。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkinJoints {
+    pub joints: Vec<u32>,
+    pub skeleton: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -286,6 +332,7 @@ impl Model {
             bounds: Aabb::empty(),
             stats: ModelStats::default(),
             warnings: Vec::new(),
+            source: Default::default(),
         }
     }
 
@@ -436,6 +483,7 @@ mod tests {
                 ..ModelStats::default()
             },
             warnings: Vec::new(),
+            source: Default::default(),
         }
     }
 

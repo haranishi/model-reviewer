@@ -24,7 +24,10 @@ impl Visibility {
             return;
         }
         self.own[index] = visible;
-        self.recompute(model);
+        // 変わるのは、この部品と子孫の実効表示だけ。枝の外は見直さない（部品を1個ずつ変える
+        // 操作を10万個ぶん並べても、全体を10万回作り直さない）。
+        let end = (model.subtree_end(id) as usize).max(index + 1);
+        self.recompute_range(model, index..end);
     }
 
     pub fn show_all(&mut self) {
@@ -101,6 +104,21 @@ impl Visibility {
         self.recompute(model);
     }
 
+    /// 各部品の自身の設定（部品の番号順）。
+    pub fn own_flags(&self) -> &[bool] {
+        &self.own
+    }
+
+    /// 自身の設定を並びごと置き換え、実効表示を全部作り直す（まとめた構造変更の後）。親が替わると
+    /// 「親により非表示」が変わるので、範囲を絞らない。長さは `scene` の部品の数に合わせる
+    /// （足りない分は表示）。
+    pub fn replace(&mut self, scene: &impl SceneRead, mut own: Vec<bool>) {
+        own.resize(scene.node_count(), true);
+        self.effective = vec![true; own.len()];
+        self.own = own;
+        self.recompute(scene);
+    }
+
     /// 部品の数。
     pub fn len(&self) -> usize {
         self.own.len()
@@ -111,12 +129,16 @@ impl Visibility {
     }
 
     fn recompute(&mut self, model: &impl SceneRead) {
+        self.recompute_range(model, 0..usize::MAX);
+    }
+
+    fn recompute_range(&mut self, model: &impl SceneRead, range: Range<usize>) {
         let count = self
             .own
             .len()
             .min(self.effective.len())
             .min(model.node_count());
-        for index in 0..count {
+        for index in range.start..range.end.min(count) {
             let parent_visible = match model.parent(NodeId(index as u32)) {
                 Some(parent) if (parent.0 as usize) < index => self.effective[parent.0 as usize],
                 _ => true,

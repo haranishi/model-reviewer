@@ -11,7 +11,8 @@ struct Frame {
     // 変形中の差分の行列と、その法線用の行列。範囲の外の部品には掛けない。
     drag_delta: mat4x4<f32>,
     drag_normal: mat3x3<f32>,
-    // x..y: 変形中の NodeId の範囲（x >= y なら変形なし）。
+    // x..y: 変形中の NodeId の範囲（x >= y なら変形なし）。z: 1 なら、印（FLAG_PICKED）の付いた
+    // インスタンスにも差分の行列を掛ける（選択の範囲が2つ以上のとき）。
     drag: vec4<u32>,
     // x: 格子の間隔。y: 面の不透明度（透かしのときだけ1未満）。
     // z: 断面の位置（ワールドの座標）。w: 断面の軸と向き（X ±1、Y ±2、Z ±3。正は軸の正の側を消す。0 は断面なし）。
@@ -20,8 +21,12 @@ struct Frame {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 
-fn in_drag(node: u32) -> bool {
-    return node >= frame.drag.x && node < frame.drag.y;
+// 選択の範囲のうち、定数（`selected`）に入らなかった分の部品のインスタンスに付く印。
+const FLAG_PICKED: u32 = 8u;
+
+fn in_drag(node: u32, flags: u32) -> bool {
+    return (node >= frame.drag.x && node < frame.drag.y)
+        || (frame.drag.z != 0u && (flags & FLAG_PICKED) != 0u);
 }
 
 fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {

@@ -1,4 +1,5 @@
-//! STL の読み込み。バイト列から `core::scene::Model`（部品1つ・描画1つ・形状1つ）を作る。
+//! STL の読み込みと書き出し。読み込みは、バイト列から `core::scene::Model`（部品1つ・描画1つ・
+//! 形状1つ）を作る。書き出し（`write`）は、三角形の列をバイナリの STL にする。
 //! ファイル形式のクレートには依存しない。`gltf` とも互いに依存しない（つなぐのは `app`）。
 //!
 //! 約束:
@@ -12,6 +13,7 @@ mod binary;
 mod detect;
 mod error;
 mod weld;
+mod write;
 
 use glam::Affine3A;
 use model_reviewer_core::scene::{Draw, Model, ModelStats, Node, PrimId};
@@ -19,7 +21,11 @@ use model_reviewer_core::texture::Textures;
 use model_reviewer_core::units::{UnitLabel, UpAxis};
 
 pub use detect::detect;
-pub use error::StlError;
+pub use error::{StlError, StlWriteError};
+pub use write::{
+    ShellCache, StlPart, StlWriteOptions, StlWritten, Surveyed, file_len, header, inspect_part,
+    inspect_part_cached, survey, survey_with, write_stl, write_surveyed,
+};
 
 /// STL の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +100,7 @@ fn assemble_model(parsed: binary::Parsed, options: &StlOptions<'_>) -> Model {
             placed_triangles: triangles,
         },
         warnings: parsed.warnings,
+        source: Default::default(),
     }
 }
 

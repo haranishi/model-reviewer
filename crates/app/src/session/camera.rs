@@ -51,16 +51,12 @@ pub fn fit_all(session: &mut Session) {
 }
 
 pub fn fit_selection(session: &mut Session) {
-    let Some(id) = session.selection else {
-        return;
-    };
-    let Some(doc) = session.doc.as_ref() else {
-        return;
-    };
-    if doc.node(id).is_none() {
+    // 複数のときは選択全体の外形に合わせる（基準だけに寄ると、ほかの選択が画面の外に出る）。
+    if session.selection.is_none() {
         return;
     }
-    refit(session, doc.subtree_bounds(id));
+    let bounds = session.selection_bounds();
+    refit(session, bounds);
 }
 
 pub fn home(session: &mut Session) {

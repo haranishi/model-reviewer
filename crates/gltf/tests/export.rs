@@ -5,9 +5,11 @@ use std::sync::Arc;
 
 use glam::{Affine3A, Mat3, Quat, Vec3};
 use gltf::json::Value;
+use model_reviewer_core::doc::{Document, Place};
 use model_reviewer_core::math::Aabb;
+use model_reviewer_core::reparent;
 use model_reviewer_core::scene::{
-    Draw, LoadWarning, Model, ModelStats, Node, NodeId, PrimId, Primitive, Vertex,
+    Draw, LoadWarning, Model, ModelStats, Node, NodeId, PrimId, Primitive, SceneRead, Vertex,
 };
 use model_reviewer_core::texture::Textures;
 use model_reviewer_gltf::export::{
@@ -18,7 +20,9 @@ use model_reviewer_gltf::load_glb;
 use model_reviewer_testdata::rich::{
     ARM, BIN_BYTE_LENGTH, BODY, HAND, JOINT, LOADED_NODES, ORPHAN, ROOT, SKEWED, SKINNED,
 };
-use model_reviewer_testdata::{nested_descendants, rich_glb, sample_glb, stress_nested_glb};
+use model_reviewer_testdata::{
+    nested_descendants, rich_glb, rich_shared_scene_glb, sample_glb, stress_nested_glb,
+};
 
 // ---- 試験の補助 ----
 
@@ -461,7 +465,14 @@ fn duplicates_copy_the_template_json_and_share_its_mesh() {
     copy_joint.name = String::new();
     insert(&mut scene, slot, vec![copy_arm, copy_skinned, copy_joint]);
     let (built, written) = export(&base, &scene);
-    assert!(built.notes.is_empty(), "{:?}", built.notes);
+    // スキンの付いた部品は、親ごと複製して自分は動かしていなくても、写しであることを知らせる
+    // （写しは元の骨で変形する）。
+    assert_eq!(
+        built.notes,
+        vec![ExportNote::SkinnedCopies { count: 1 }],
+        "{:?}",
+        built.notes
+    );
     assert_eq!(&built.assigned[slot..slot + 3], &[8, 9, 10]);
     let json = json_of(&written);
     let before = json_of(&base);
@@ -692,6 +703,93 @@ fn deleting_a_root_rewrites_only_the_scene_in_use() {
     assert_eq!(json["scenes"][1], before["scenes"][1]);
     assert_eq!(json["scene"], 0);
     assert_eq!(load_glb(&written).unwrap().nodes.len(), 1);
+}
+
+/// ほかのシーンも使う枝の親子を変えると、編集していないシーンから部品が消える・現れる。
+/// 書き出しは断る（アプリは、編集の時点で断る）。
+#[test]
+fn structure_changes_under_a_node_another_scene_uses_are_refused() {
+    let base = rich_shared_scene_glb();
+    let model = load_glb(&base).expect("loads");
+    // 読み込みは、ほかのシーンから届くノードを覚える（シーン1の根は ORPHAN と ROOT）。
+    assert_eq!(
+        model.source.other_scene_nodes,
+        (0..=7).collect::<Vec<u32>>()
+    );
+    // 元の rich は、シーン1が ORPHAN だけを持つ（開いたシーンと枝を共有しない）。
+    assert_eq!(
+        load_glb(&rich_glb()).unwrap().source.other_scene_nodes,
+        vec![ORPHAN]
+    );
+    let refused = |scene: &ExportScene, what: &str| match build(&base, scene) {
+        Err(ExportError::InvalidScene(reason)) => {
+            assert!(reason.contains("ほかのシーン"), "{what}: {reason}")
+        }
+        other => panic!("{what}: {:?}", other.map(|_| ())),
+    };
+    // 削除: root の children から arm が外れる。
+    let mut scene = scene_of(&model);
+    let arm = position(&scene, ARM);
+    remove_subtree(&mut scene, arm);
+    refused(&scene, "delete");
+    // 追加: root の下に部品を足す。
+    let mut scene = scene_of(&model);
+    let root = position(&scene, ROOT);
+    let at = last_child_slot(&scene, root);
+    let prim = PrimId(scene.base_primitive_count);
+    scene.added.push(tetra());
+    let shape = added_node(
+        Some(root as u32),
+        "足した形",
+        Affine3A::IDENTITY,
+        vec![Draw {
+            prim,
+            base_color: [1.0; 4],
+            tex: None,
+        }],
+    );
+    insert(&mut scene, at, vec![shape]);
+    refused(&scene, "add");
+    // 根に親を付ける: root をまとめ役の中へ入れる。シーン1は root を根として指したままなので、
+    // 親のあるノードが根になる（子の並びを変えたノードは無く、上の確かめには当たらない）。
+    assert_eq!(model.source.other_scene_roots, vec![ROOT, ORPHAN]);
+    let mut scene = scene_of(&model);
+    let root = position(&scene, ROOT);
+    insert(
+        &mut scene,
+        root,
+        vec![added_node(None, "まとめ", Affine3A::IDENTITY, vec![])],
+    );
+    scene.nodes[root + 1].parent = Some(root as u32);
+    refused(&scene, "parent a root");
+    // 位置と名前だけの変更は書ける（ノードを共有する以上、ほかのシーンにも同じ変更が現れる）。
+    let mut scene = scene_of(&model);
+    let hand = position(&scene, HAND);
+    scene.nodes[hand].local = translated(scene.nodes[hand].local, Vec3::X);
+    let (_, written) = export(&base, &scene);
+    assert_eq!(
+        json_of(&written)["scenes"][1],
+        reparse(&json_of(&base)["scenes"][1])
+    );
+    // 根を外すのは、使っているシーンの根の並びだけが変わるので書ける。
+    let mut scene = scene_of(&model);
+    let prim = PrimId(scene.base_primitive_count);
+    scene.added.push(tetra());
+    scene.nodes.push(added_node(
+        None,
+        "新しい根",
+        Affine3A::IDENTITY,
+        vec![Draw {
+            prim,
+            base_color: [1.0; 4],
+            tex: None,
+        }],
+    ));
+    let at = position(&scene, ROOT);
+    remove_subtree(&mut scene, at);
+    let (_, written) = export(&base, &scene);
+    let json = json_of(&written);
+    assert_eq!(node(&json, ROOT)["children"], serde_uints(&[1, 2, 5, 6]));
 }
 
 // ---- 7. 書き出したファイルを土台にもう一度 ----
@@ -1502,6 +1600,7 @@ fn stl_like_model(scale: f32) -> Model {
             placed_triangles: 12,
         },
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 
@@ -1686,4 +1785,221 @@ fn synth_base_refuses_models_of_another_shape() {
             "{what}"
         );
     }
+}
+
+// ---- 段階A: 名前の変更
+
+/// 名前を変えた部品は、書き出して開き直すと同じ名前になる。変えた部品のノードだけが書き換わり、
+/// 書き出したものをそのままもう一度書き出しても、何も増えない。
+#[test]
+fn renamed_node_round_trips() {
+    let base = sample_glb();
+    let model = load_glb(&base).unwrap();
+    let mut scene = scene_of(&model);
+    // 根・子を持つ部品・葉を、日本語と記号を含む名前に変える。
+    let renamed = [
+        (0usize, "台車 一式"),
+        (2, "前の軸 \"A\""),
+        (11, "ランプ（赤）"),
+    ];
+    for (index, name) in renamed {
+        scene.nodes[index].name = name.to_owned();
+    }
+    let (_, written) = export(&base, &scene);
+    let files: Vec<u32> = renamed
+        .iter()
+        .map(|(index, _)| model.nodes[*index].gltf_index)
+        .collect();
+    assert_only_nodes_changed(&json_of(&base), &json_of(&written), &files);
+    let reopened = load_glb(&written).unwrap();
+    assert_eq!(reopened.nodes.len(), model.nodes.len());
+    for (index, node) in reopened.nodes.iter().enumerate() {
+        let expected = renamed
+            .iter()
+            .find(|(at, _)| *at == index)
+            .map_or(model.nodes[index].name.as_str(), |(_, name)| *name);
+        assert_eq!(node.name, expected, "部品 {index}");
+        assert_eq!(node.parent, model.nodes[index].parent);
+    }
+    // 開き直したものを、何も変えずに書き出すと、JSON も BIN も同じ。
+    let (_, again) = export(&written, &scene_of(&reopened));
+    assert_eq!(json_of(&again), json_of(&written));
+    assert_eq!(bin_of(&again), bin_of(&written));
+}
+
+// ---- 段階A: 親の付け替えと、まとめる
+
+/// 文書の今の状態を、書き出しの入力に写す（アプリの接合と同じ写し方）。
+fn scene_of_doc(doc: &Document) -> ExportScene {
+    ExportScene {
+        nodes: doc
+            .nodes()
+            .iter()
+            .enumerate()
+            .map(|(index, node)| ExportNode {
+                parent: node.parent.map(|parent| parent.0),
+                name: node.name.to_string(),
+                local: node.local,
+                file_index: doc.file_index(NodeId(index as u32)),
+                template: node.template,
+                draws: doc.draws(NodeId(index as u32)).to_vec(),
+            })
+            .collect(),
+        added: doc.added_primitives().to_vec(),
+        base_primitive_count: doc.base().primitives.len() as u32,
+        textures: model_reviewer_gltf::export::ExportTextures::from_tables(
+            doc.images(),
+            doc.tex_uses(),
+        ),
+        originals: model_reviewer_gltf::export::document_originals(doc),
+    }
+}
+
+fn doc_id(doc: &Document, name: &str) -> NodeId {
+    let at = doc
+        .nodes()
+        .iter()
+        .position(|node| &*node.name == name)
+        .unwrap_or_else(|| panic!("部品「{name}」が無い"));
+    NodeId(at as u32)
+}
+
+/// `names` の部品を、`parent`（`None` は最上位）の子の末尾へ移す。見た目は変えない。
+fn reparent_in_doc(doc: &mut Document, names: &[&str], parent: Option<&str>) {
+    let mut roots: Vec<NodeId> = names.iter().map(|name| doc_id(doc, name)).collect();
+    roots.sort();
+    let parent = parent.map(|name| doc_id(doc, name));
+    let moved = reparent::into_parent(doc, &roots, parent).expect("移せる");
+    let to = Place {
+        parent: parent.and_then(|id| doc.key(id)),
+        next_sibling: None,
+    };
+    doc.move_subtrees(to, &moved, true).expect("付け替え");
+}
+
+/// `names` の部品を、新しい空の部品「まとめ」の子にする（アプリの「まとめる」と同じ手順）。
+fn group_in_doc(doc: &mut Document, names: &[&str]) {
+    let mut roots: Vec<NodeId> = names.iter().map(|name| doc_id(doc, name)).collect();
+    roots.sort();
+    let (ancestor, branch) = reparent::group_place(doc, &roots).expect("置き場所");
+    let mut moved = reparent::into_parent(doc, &roots, ancestor).expect("移せる");
+    let place = Place {
+        parent: ancestor.and_then(|id| doc.key(id)),
+        next_sibling: doc.key(branch),
+    };
+    let (place, piece) = doc.empty_piece("まとめ", place).expect("まとめ役");
+    let group = piece.root_key().expect("根の鍵");
+    doc.insert_subtree(place, piece).expect("挿入");
+    for m in &mut moved {
+        m.from_at += 1;
+    }
+    let to = Place {
+        parent: Some(group),
+        next_sibling: None,
+    };
+    doc.move_subtrees(to, &moved, true).expect("付け替え");
+}
+
+/// 見本を開き、親の付け替え・まとめる・最上位へ出す、を重ねた文書。軸ごとに倍率の違う部品
+/// （base）の下へ入れる部品と、そういう部品（arm）の下から出す部品も含める。
+fn regrouped_sample() -> (Vec<u8>, Document) {
+    let base = sample_glb();
+    let mut doc = Document::new(Arc::new(load_glb(&base).unwrap()));
+    reparent_in_doc(&mut doc, &["lamp"], Some("axle_rear"));
+    group_in_doc(&mut doc, &["wheel_FL", "spare"]);
+    reparent_in_doc(&mut doc, &["wheel_RL"], None);
+    reparent_in_doc(&mut doc, &["arm_tip"], Some("まとめ"));
+    reparent_in_doc(&mut doc, &["wheel_RR"], Some("base"));
+    (base, doc)
+}
+
+/// 親を替えた部品とまとめ役を書き出して開き直すと、並び・親子・名前が同じで、全部の部品の
+/// 置き場所（world）が 1e-5 の内で合う。
+#[test]
+fn reparented_and_grouped_scene_reopens_within_1e_5() {
+    let (base, doc) = regrouped_sample();
+    let original = load_glb(&base).unwrap();
+    // 動かす前後で、どの部品の world も変わっていない。
+    for node in &original.nodes {
+        let now = doc.node(doc_id(&doc, &node.name)).unwrap();
+        assert_eq!(now.world, node.world, "{}", node.name);
+    }
+    let (_, written) = export(&base, &scene_of_doc(&doc));
+    let reopened = load_glb(&written).unwrap();
+    assert_eq!(reopened.nodes.len(), doc.node_count());
+    assert_eq!(reopened.nodes.len(), original.nodes.len() + 1);
+    for (index, (node, expected)) in reopened.nodes.iter().zip(doc.nodes()).enumerate() {
+        assert_eq!(node.name, &*expected.name, "部品 {index}");
+        assert_eq!(node.parent, expected.parent, "{}", node.name);
+        let (a, b) = (node.world.to_cols_array(), expected.world.to_cols_array());
+        for (a, b) in a.iter().zip(b) {
+            assert!((a - b).abs() <= 1e-5, "{}: {a} と {b}", node.name);
+        }
+    }
+    // まとめ役は形を持たない。形の数（メッシュと三角形）は増えず、BIN にも足さない。
+    let group = &reopened.nodes[doc_id(&doc, "まとめ").0 as usize];
+    assert!(group.draws.is_empty());
+    assert_eq!(reopened.stats.meshes, original.stats.meshes);
+    assert_eq!(
+        reopened.stats.placed_triangles,
+        original.stats.placed_triangles
+    );
+    assert_eq!(bin_of(&written), bin_of(&base));
+}
+
+/// 2つの JSON が、数の最後の桁の揺れ（比で 1e-12 まで）を除いて同じであること。
+fn assert_same_json(a: &Value, b: &Value, path: &str) {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+            let scale = x.abs().max(y.abs());
+            assert!((x - y).abs() <= scale * 1e-12, "{path}: {x} と {y}");
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            assert_eq!(x.len(), y.len(), "{path}: 個数");
+            for (index, (x, y)) in x.iter().zip(y).enumerate() {
+                assert_same_json(x, y, &format!("{path}[{index}]"));
+            }
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            let (kx, ky): (Vec<&String>, Vec<&String>) = (x.keys().collect(), y.keys().collect());
+            assert_eq!(kx, ky, "{path}: 項目");
+            for (key, value) in x {
+                assert_same_json(value, &y[key], &format!("{path}.{key}"));
+            }
+        }
+        _ => assert!(a == b, "{path}: 値が違う"),
+    }
+}
+
+/// まとめた文書を書き出したものを開き直し、何も変えずにもう一度書き出すと、JSON も BIN も同じ
+/// （ノードもメッシュも増えない）。
+#[test]
+fn exporting_grouped_scene_twice_adds_nothing() {
+    let (base, doc) = regrouped_sample();
+    let (first, written) = export(&base, &scene_of_doc(&doc));
+    let reopened = load_glb(&written).unwrap();
+    let (built, again) = export(&written, &scene_of(&reopened));
+    assert!(built.notes.is_empty(), "{:?}", built.notes);
+    assert!(built.appended_bin.is_empty());
+    // JSON の小さな数は、読んで書き直すと最後の桁が揺れることがある。数は 1e-12 の比で比べ、
+    // それ以外（並び・個数・名前・参照）は完全に同じであること。
+    assert_same_json(&json_of(&again), &json_of(&written), "$");
+    assert_eq!(bin_of(&again), bin_of(&written));
+    assert_eq!(nodes_len(&json_of(&again)), nodes_len(&json_of(&base)) + 1);
+    // 開き直した行列は、単精度でビット単位に同じ。
+    let third = load_glb(&again).unwrap();
+    for (a, b) in third.nodes.iter().zip(&reopened.nodes) {
+        assert_eq!(
+            a.local.to_cols_array(),
+            b.local.to_cols_array(),
+            "{}",
+            a.name
+        );
+    }
+    // 書き出しが割り当てた番号は、開き直したときの番号と同じ（まとめ役は、配列の末尾の1つ）。
+    let files: Vec<u32> = reopened.nodes.iter().map(|node| node.gltf_index).collect();
+    assert_eq!(first.assigned, files);
+    let group = doc_id(&doc, "まとめ").0 as usize;
+    assert_eq!(files[group] as usize, nodes_len(&json_of(&base)));
 }

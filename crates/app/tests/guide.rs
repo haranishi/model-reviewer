@@ -25,6 +25,11 @@ const PAGES: &[(&str, &[&str])] = &[
         &["create-new.png", "create-keymove.png", "create-color.png"],
     ),
     ("12-texture.md", &["texture-view.png", "texture-paste.png"]),
+    ("13-multi.md", &["multi-select.png", "multi-group.png"]),
+    (
+        "14-stl-out.md",
+        &["stl-out-panel.png", "stl-out-result.png"],
+    ),
 ];
 
 fn app_dir() -> &'static Path {

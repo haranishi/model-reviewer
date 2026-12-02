@@ -1,0 +1,29 @@
+{
+  "timeout_secs": 300,
+  "steps": [
+    {"op": "open_model", "path": "../../../target/stress-nested.glb"},
+    {"op": "wait_idle"},
+    {"op": "sample", "label": "opened", "frames": 30},
+    {"op": "export_stl", "path": "heavy-stl.stl"},
+    {"op": "wait_idle", "timeout_secs": 300},
+    {"op": "sample", "label": "stl-written", "frames": 20},
+    {"op": "screenshot", "path": "heavy-stl-result.png"},
+    {"op": "click_widget", "name": "dialog.cancel"},
+    {"op": "assert_state_value", "pointer": "/export_copy_error", "equals": null},
+    {"op": "assert_state_value", "pointer": "/export_copy/triangles", "equals": 20000000},
+    {"op": "assert_state_value", "pointer": "/export_copy/skipped", "equals": 0},
+    {"op": "assert_state_value", "pointer": "/export_copy/size", "equals": [49998000.0, 201000.0, 502000.0], "tolerance": 10.0},
+    {"op": "assert_state_value", "pointer": "/triangles", "equals": 20000000},
+    {"op": "assert_state_value", "pointer": "/doc_unsaved", "equals": false},
+    {"op": "assert_state_value", "pointer": "/source_kind", "equals": "glb"},
+    {"op": "open_model", "path": "heavy-stl.stl", "relative_to": "out", "stl_unit": "mm", "stl_up": "z"},
+    {"op": "wait_idle", "timeout_secs": 300},
+    {"op": "sample", "label": "stl-reopened", "frames": 30},
+    {"op": "assert_state_value", "pointer": "/source_kind", "equals": "stl"},
+    {"op": "assert_state_value", "pointer": "/triangles", "equals": 20000000},
+    {"op": "select_parts", "first": 0},
+    {"op": "assert_state_value", "pointer": "/selection_dims/extent", "equals": [49998.0, 502.0, 201.0], "tolerance": 0.01},
+    {"op": "screenshot", "path": "heavy-stl-reopened.png"},
+    {"op": "quit"}
+  ]
+}

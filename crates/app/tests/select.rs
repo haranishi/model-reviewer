@@ -347,6 +347,94 @@ fn screen_click_selects_and_a_drag_does_not() {
     assert!((harness.state().camera.yaw - yaw).abs() > 1.0e-3);
 }
 
+/// 修飾キーを付けて押し、`moves` を順にたどってから離す（1つずつ別のフレーム）。
+fn press_move_release(
+    harness: &mut Harness<Session>,
+    from: egui::Pos2,
+    moves: &[egui::Pos2],
+    modifiers: egui::Modifiers,
+) {
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.event(egui::Event::PointerMoved(from));
+    harness.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers,
+    });
+    harness.step();
+    let mut last = from;
+    for pos in moves {
+        harness.event(egui::Event::PointerMoved(*pos));
+        harness.step();
+        last = *pos;
+    }
+    harness.event(egui::Event::PointerButton {
+        pos: last,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers,
+    });
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.step();
+    harness.step();
+}
+
+/// Shift とクリックは選択に足す。Shift とドラッグは平行移動で、選択を変えない。押して少しだけ
+/// 動いて離したときは、選択だけ（視点は動かない）。
+#[test]
+fn shift_click_adds_and_shift_drag_pans_without_selecting() {
+    let mut harness = open_harness();
+    load_harness(&mut harness, "shift");
+    let view = widget_rect(&harness, ids::VIEWPORT);
+    let ndc = {
+        let session = harness.state();
+        let aspect = session.viewport_px[0] as f32 / session.viewport_px[1] as f32;
+        session
+            .camera
+            .project(Vec3::new(0.2, 0.2, 0.0), aspect)
+            .unwrap()
+    };
+    let pos = screen_of(ndc, view);
+    let shift = egui::Modifiers::SHIFT;
+
+    // Shift とクリック: 足す。もう一度で外す。
+    press_move_release(&mut harness, pos, &[], shift);
+    assert_eq!(harness.state().picked_sorted(), [NodeId(0)]);
+    press_move_release(&mut harness, pos, &[], shift);
+    assert!(harness.state().picked_sorted().is_empty());
+
+    // Shift とドラッグ: 平行移動。選択は変わらない（離してもクリックにならない）。
+    press_move_release(&mut harness, pos, &[], shift);
+    let camera = harness.state().camera;
+    let far = pos + egui::vec2(48.0, 20.0);
+    press_move_release(
+        &mut harness,
+        pos,
+        &[pos + egui::vec2(24.0, 10.0), far],
+        shift,
+    );
+    assert_eq!(harness.state().picked_sorted(), [NodeId(0)]);
+    assert_ne!(harness.state().camera.target, camera.target, "平行移動した");
+    assert_eq!(harness.state().camera.yaw, camera.yaw, "回転はしない");
+
+    // 何も無い所の Shift とクリックは、選択を変えない。素のクリックは外す。
+    let empty = view.left_bottom() + egui::vec2(12.0, -12.0);
+    press_move_release(&mut harness, empty, &[], shift);
+    assert_eq!(harness.state().picked_sorted(), [NodeId(0)]);
+
+    // 押して、クリックの範囲の中で少しだけ動いて離す: 選択だけ。視点は動かない。
+    let camera = harness.state().camera;
+    press_move_release(&mut harness, pos, &[pos + egui::vec2(1.0, 1.0)], shift);
+    assert!(
+        harness.state().picked_sorted().is_empty(),
+        "足し引きだけが起きる"
+    );
+    assert_eq!(harness.state().camera, camera);
+    press_move_release(&mut harness, empty, &[], egui::Modifiers::NONE);
+    assert!(harness.state().picked_sorted().is_empty());
+}
+
 #[test]
 fn annotate_click_drafts_and_commit_registers_without_an_empty_body() {
     let mut harness = open_harness();

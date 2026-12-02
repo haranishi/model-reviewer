@@ -12,6 +12,12 @@ pub const PARTS_SHOW_ALL: &str = "parts.show_all";
 pub const PARTS_ROW: &str = "parts.row";
 pub const PARTS_EYE: &str = "parts.eye";
 pub const PARTS_EXPAND: &str = "parts.expand";
+/// 「部品」の見出しの行。行のドラッグで、一番上の階層へ出すときの落とし先。
+pub const PARTS_TOP: &str = "parts.top";
+/// 行の上に重ねる、名前の入力欄。
+pub const PARTS_RENAME: &str = "parts.rename";
+/// 名前の入力を始める合図（F2）。egui の一時の記憶に置き、一覧が受け取って消す。
+pub const PARTS_RENAME_REQUEST: &str = "parts.rename.request";
 pub const NOTES_SELECT: &str = "notes.select";
 pub const NOTES_TEXT: &str = "notes.text";
 pub const NOTES_DELETE: &str = "notes.delete";
@@ -23,6 +29,7 @@ pub const VIEWS_SAVE: &str = "views.save";
 pub const STATUS_WARNINGS: &str = "status.warnings";
 pub const STATUS_TEXTURES: &str = "status.textures";
 pub const STATUS_DETAILS: &str = "status.details";
+pub const STATUS_EXPORT_CANCEL: &str = "status.export_cancel";
 pub const DIALOG_CONFIRM: &str = "dialog.confirm";
 pub const DIALOG_CANCEL: &str = "dialog.cancel";
 pub const HELP_CLOSE: &str = "help.close";
@@ -95,6 +102,9 @@ pub const STATUS_UNIT: &str = "status.unit";
 // 吸着（ui::toolrail）と計測のパネル（ui::measure_panel）。
 pub const MEASURE_SNAP: &str = "measure.snap";
 pub const MEASURE_CLEAR: &str = "measure.clear";
+pub const MEASURE_MODE_DISTANCE: &str = "measure.mode.distance";
+pub const MEASURE_MODE_ANGLE: &str = "measure.mode.angle";
+pub const MEASURE_MODE_CIRCLE: &str = "measure.mode.circle";
 // 断面（ui::viewbar・ui::section_bar・ui::section_view）。
 pub const VIEW_SECTION: &str = "view.section";
 pub const SECTION_AXIS_X: &str = "section.axis.x";
@@ -109,6 +119,9 @@ pub const DIMS_Y: &str = "dims.y";
 pub const DIMS_Z: &str = "dims.z";
 pub const DIMS_D: &str = "dims.d";
 pub const DIMS_H: &str = "dims.h";
+// そろえる（ui::align）。9個のボタンは `align.<軸>.<場所>`（`align.x.min` など）。
+pub const ALIGN: &str = "align";
+pub const ALIGN_FLOOR: &str = "align.floor";
 // 状態欄の表示の単位（ui::status）。ファイルの単位は既存の `STATUS_UNIT`。
 pub const STATUS_DISPLAY_UNIT: &str = "status.display_unit";
 pub const STATUS_STL_UP: &str = "status.stl_up";

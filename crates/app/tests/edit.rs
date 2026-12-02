@@ -501,6 +501,50 @@ fn shape_buttons_add_and_cmd_d_and_delete_keys_work_but_not_while_typing() {
     assert_eq!(harness.state().selection, Some(shape));
 }
 
+/// 親の倍率は普通でも、倍率の大きい子の行列が無限大になる変更は確定しない。
+#[test]
+fn scaling_a_parent_is_refused_when_a_child_would_overflow() {
+    use model_reviewer_core::gizmo::Trs;
+    use model_reviewer_core::shapes::ShapeKind;
+
+    let mut session = sample_session();
+    session.apply(Command::AddShape(ShapeKind::Cube));
+    let doc = session.doc.as_ref().unwrap();
+    let child_key = doc.key(session.selection.unwrap()).unwrap();
+    session.apply(Command::Group);
+    let doc = session.doc.as_ref().unwrap();
+    let child = doc.id_of(child_key).unwrap();
+    let group = doc.node(child).unwrap().parent.expect("まとめ役");
+    session.apply(Command::Select(Some(child)));
+    let mut trs = decompose(&local_of(&session, child)).unwrap();
+    trs.scale = Vec3::new(2.0e38, 1.0, 1.0);
+    session.apply(Command::CommitLocal(trs));
+    assert!(
+        session.status_text.contains("確定しました"),
+        "{}",
+        session.status_text
+    );
+    let steps = session.history.len();
+
+    let doc = session.doc.as_ref().unwrap();
+    let group = doc.id_of(doc.key(group).unwrap()).unwrap();
+    session.apply(Command::Select(Some(group)));
+    session.apply(Command::CommitLocal(Trs {
+        scale: Vec3::splat(2.0),
+        ..decompose(&local_of(&session, group)).unwrap()
+    }));
+    assert_eq!(
+        session.status_text,
+        "変形の結果が有限でないため、確定しませんでした"
+    );
+    assert_eq!(session.history.len(), steps);
+    let doc = session.doc.as_ref().unwrap();
+    for index in 0..doc.node_count() {
+        let id = NodeId(index as u32);
+        assert!(doc.node(id).unwrap().world.is_finite(), "部品 {index}");
+    }
+}
+
 #[test]
 fn shape_buttons_are_disabled_without_a_model() {
     let mut session = Session::default();

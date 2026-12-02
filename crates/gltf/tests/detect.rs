@@ -215,6 +215,56 @@ fn appearance_extras_warn_and_still_load() {
     assert_order(&blend.warnings);
 }
 
+/// スキンを持つノード（4）、骨と `skeleton`（5）、アニメーションの対象（2）を、ファイルの番号の
+/// 昇順で覚える。親の付け替えを断るのに使う。どれも無いファイルでは空になる。
+#[test]
+fn fixed_parents_lists_skins_joints_and_animation_targets() {
+    let model = load_glb(&model_reviewer_testdata::rich_glb()).expect("rich");
+    assert_eq!(model.source.fixed_parents, vec![2, 4, 5]);
+    // 子孫へ動きを渡すのは、骨（5）と、位置・回転・大きさのアニメーションの対象（2）だけ。
+    assert_eq!(model.source.moving_nodes, vec![2, 5]);
+    // 同じファイルで、アニメーションがモーフの重みだけを動かすなら、対象（2）は親を替えられ
+    // ないままで、動きの元には数えない。長さを変えないように空白で埋める。
+    let mut weights = model_reviewer_testdata::rich_glb();
+    let (from, to) = (
+        &b"\"path\":\"translation\""[..],
+        b"\"path\":\"weights\"    ",
+    );
+    let at = weights
+        .windows(from.len())
+        .position(|window| window == from)
+        .expect("channel");
+    weights[at..at + from.len()].copy_from_slice(to);
+    let weights = load_glb(&weights).expect("weights");
+    assert_eq!(weights.source.fixed_parents, vec![2, 4, 5]);
+    assert_eq!(weights.source.moving_nodes, vec![5]);
+    // 骨（カメラだけのノード）は部品の表に無いこともある。番号はファイルのものなので残る。
+    assert!(model.nodes.iter().any(|node| node.gltf_index == 2));
+    assert!(model.nodes.iter().any(|node| node.gltf_index == 4));
+
+    let plain = load_glb(&sample_glb()).expect("sample");
+    assert!(plain.source.fixed_parents.is_empty());
+
+    // スキンとアニメーションを1つずつ持つ小さなファイルでも、空にならない。
+    let small = load_glb(&inputs::animation_skin_morph()).expect("static");
+    assert!(!small.source.fixed_parents.is_empty());
+    assert!(small.source.fixed_parents.is_sorted());
+}
+
+/// カメラ・メッシュ（線だけでも）・スキン・拡張・`extras` を持つノードを覚える。空のまとめ役と
+/// 見分けて、「ばらす」で取り除かないために使う。
+#[test]
+fn payload_nodes_lists_nodes_that_carry_data() {
+    use model_reviewer_testdata::rich::{ARM, BODY, HAND, JOINT, ORPHAN, ROOT, SKEWED, SKINNED};
+    let model = load_glb(&model_reviewer_testdata::rich_glb()).expect("rich");
+    // ROOT は名前・位置・子だけ。JOINT はカメラだけを持つ（描く形は無い）。
+    assert_eq!(
+        model.source.payload_nodes,
+        vec![BODY, ARM, HAND, SKINNED, JOINT, SKEWED, ORPHAN]
+    );
+    assert!(!model.source.payload_nodes.contains(&ROOT));
+}
+
 #[test]
 fn animation_skin_and_morph_stay_in_the_bind_pose() {
     let model = load_glb(&inputs::animation_skin_morph()).expect("static");

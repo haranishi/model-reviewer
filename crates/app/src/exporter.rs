@@ -32,6 +32,8 @@ use crate::loader;
 use crate::metrics;
 
 pub(crate) mod protection;
+pub mod stl;
+pub use protection::Approved;
 use protection::{FileHistory, FileStamp};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -47,6 +49,10 @@ pub struct ExportRequest {
     pub scene: ExportScene,
     /// この作業で「開く」から開いたファイル。書き出し先にできない。
     pub forbidden: Vec<PathBuf>,
+    /// この作業で読み込んだ・保存したレビュー JSON。書き出し先にできない。
+    pub reviews: Vec<PathBuf>,
+    /// 保存先を選んだときの、保存先の様子。
+    pub approved: Approved,
     /// 土台の種類。STL なら、読み直した STL から最小の GLB を合成して土台にする。
     pub base_kind: ExportBase,
 }
@@ -82,6 +88,8 @@ pub struct ExportHooks {
     pub after_stl_base: Option<StlBaseHook>,
     pub before_build: Option<StageHook>,
     pub before_write: Option<StageHook>,
+    /// STL の閉じた形の検査の途中（65,536 枚ごとの区切り）で呼ぶ。
+    pub inspecting: Option<StageHook>,
     pub before_verify: Option<StageHook>,
     /// 一時ファイルへ書いた直後に呼ぶ（照合の失敗を再現する試験用）。
     pub after_write: Option<PathHook>,
@@ -139,7 +147,13 @@ pub enum ExportFailure {
     BaseChanged,
     /// 保存先が「開く」で開いたファイルと同じ。
     SameAsOpened,
+    /// 保存先が、この作業で読み込んだ・保存したレビュー。
+    SameAsReview,
+    /// 保存先が、作業中のファイル（書き出した GLB かレビュー）。STL の書き出しが使う。
+    SameAsWorking,
     SameContentsAsOpened,
+    /// 保存先を選んだ後で、保存先にファイルができた・書き換えられた・無くなった。
+    DestinationChanged,
     Export(ExportError),
     Io(String),
 }
@@ -155,7 +169,18 @@ impl ExportFailure {
             Self::SameAsOpened => {
                 "開いたファイルへは書き出せません。別の名前を選んでください。".to_owned()
             }
+            Self::SameAsReview => {
+                "レビューのファイルへは書き出せません。別の名前を選んでください。".to_owned()
+            }
+            Self::SameAsWorking => {
+                "作業中の GLB とレビューへは STL を書き出せません。別の名前を選んでください。"
+                    .to_owned()
+            }
             Self::SameContentsAsOpened => "保存先の内容が、この起動で開いたモデルまたは貼った画像と一致します。別の名前を選んでください。".to_owned(),
+            Self::DestinationChanged => {
+                "保存先のファイルが、選んだ後で作られたか書き換えられました。上書きしていません。もう一度書き出してください。"
+                    .to_owned()
+            }
             Self::Export(error) => error.message_ja(),
             Self::Io(detail) => format!("書き出せませんでした: {detail}"),
         }
@@ -241,6 +266,18 @@ pub(crate) fn start_with_history(
     ExportHandle { events }
 }
 
+/// 同じファイルか、大文字小文字だけが違う同じ名前か。まだ無い保存先は実体で照合できないので、
+/// 守る名前（手順が読む入力・終了報告）との比較は、大文字小文字を区別しない保存先でも当たる
+/// ように、名前の大文字小文字を無視する（区別する保存先では、別のファイルも断る側に倒れる）。
+pub(crate) fn same_file_or_name(a: &Path, b: &Path) -> bool {
+    same_file(a, b)
+        || matches!(
+            (normalize_path(a), normalize_path(b)),
+            (Some(na), Some(nb))
+                if na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase()
+        )
+}
+
 /// 2つのパスが同じファイルか（Unix は装置番号とiノード番号、Windows はファイルの識別子、または正規化したパスで判定）。
 /// リンク経由（シンボリックリンク・ハードリンク）と相対パスも含めて見分ける。
 pub fn same_file(a: &Path, b: &Path) -> bool {
@@ -288,7 +325,13 @@ fn run_export(
     wake: &Option<egui::Context>,
 ) -> Result<ExportDone, ExportFailure> {
     let destination = resolve_destination(&request.target)?;
-    check_destination(&request, &destination, history)?;
+    check_destination(
+        &request.forbidden,
+        &request.reviews,
+        &request.target,
+        &destination,
+        history,
+    )?;
     if destination.is_dir() {
         return Err(ExportFailure::Io("保存先がフォルダです".to_owned()));
     }
@@ -382,13 +425,14 @@ fn run_export(
         .map_err(ExportFailure::Export)?;
     // 名前を付け替える直前にも、開いたファイルと重なっていないことを確かめる。
     let stamp = FileStamp::read(&temp.path);
-    check_destination(&request, &destination, history)?;
-    temp.replace(&destination).map_err(|err| {
-        ExportFailure::Io(format!(
-            "保存先へ置き換えられませんでした（{}）",
-            loader::io_error_ja(&err)
-        ))
-    })?;
+    check_destination(
+        &request.forbidden,
+        &request.reviews,
+        &request.target,
+        &destination,
+        history,
+    )?;
+    temp.commit(&destination, &request.approved)?;
     let verify_time = started.elapsed();
     sample_peak(&mut peak_mem);
 
@@ -430,17 +474,20 @@ fn synthesize_from_stl(
     synthesize_base(&model).map_err(ExportFailure::Export)
 }
 
+/// 保存先が、開いたファイル（パス・リンク）や、内容が開いたモデル・貼った画像と同じファイルでないこと。
+/// GLB と STL の書き出しが同じ関数を通す。
 fn check_destination(
-    request: &ExportRequest,
+    forbidden: &[PathBuf],
+    reviews: &[PathBuf],
+    target: &Path,
     destination: &Path,
     history: &FileHistory,
 ) -> Result<(), ExportFailure> {
-    if request
-        .forbidden
-        .iter()
-        .any(|opened| same_file(opened, &request.target) || same_file(opened, destination))
-    {
+    if any_same_file(forbidden, target, destination) {
         return Err(ExportFailure::SameAsOpened);
+    }
+    if any_same_file(reviews, target, destination) {
+        return Err(ExportFailure::SameAsReview);
     }
     if history.protects_contents(destination).map_err(|err| {
         ExportFailure::Io(format!(
@@ -453,7 +500,23 @@ fn check_destination(
     Ok(())
 }
 
+fn any_same_file(files: &[PathBuf], target: &Path, destination: &Path) -> bool {
+    files
+        .iter()
+        .any(|file| same_file(file, target) || same_file(file, destination))
+}
+
 fn resolve_destination(target: &Path) -> Result<PathBuf, ExportFailure> {
+    // リンクを選んだら、リンクの先のファイルへ書く。名前の付け替えはリンクそのものを置き換える
+    // ので、たどらないと、リンクが通常のファイルに変わり、先のファイルは古いまま残る。
+    if fs::symlink_metadata(target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return fs::canonicalize(target).map_err(|err| {
+            ExportFailure::Io(format!(
+                "保存先のリンクの先を確認できません（{}）",
+                loader::io_error_ja(&err)
+            ))
+        });
+    }
     let Some(file_name) = target.file_name() else {
         return Err(ExportFailure::Io(
             "保存先のファイル名がありません".to_owned(),
@@ -479,9 +542,71 @@ pub(crate) struct TempFile {
 
 impl TempFile {
     pub(crate) fn replace(mut self, destination: &Path) -> io::Result<()> {
+        give_default_mode(&self.path);
         fs::rename(&self.path, destination)?;
         self.armed = false;
         Ok(())
+    }
+
+    /// 書き出しの確定。保存先を選んだときに無かったなら、在るファイルを置き換えない方法で
+    /// 名前を付ける。在ったなら、そのときの版のままであることを確かめてから置き換える。
+    pub(crate) fn commit(
+        self,
+        destination: &Path,
+        approved: &Approved,
+    ) -> Result<(), ExportFailure> {
+        self.commit_with(destination, approved, &Approved::read)
+    }
+
+    /// `commit` の本体。`look` は保存先の見方（試験が、識別の取れない保存先を作るために替える）。
+    pub(crate) fn commit_with(
+        mut self,
+        destination: &Path,
+        approved: &Approved,
+        look: &dyn Fn(&Path) -> Result<Approved, String>,
+    ) -> Result<(), ExportFailure> {
+        let failed = |err: io::Error| {
+            ExportFailure::Io(format!(
+                "保存先へ置き換えられませんでした（{}）",
+                loader::io_error_ja(&err)
+            ))
+        };
+        if !approved.was_absent() {
+            // 選んだ既存のファイル。版（識別・大きさ・更新時刻）が同じなら置き換える。確かめと
+            // 付け替えは別の操作なので、その間に書き換えられたファイルは守れない。
+            if !approved.still_holds(destination, look) {
+                return Err(ExportFailure::DestinationChanged);
+            }
+            // 置き換えるファイルの権限（読み書きの許可）を引き継ぐ。一時ファイルは本人だけが
+            // 読める許可で作ってあり、確定の直前にここで元の許可を付ける。元の許可を読めない
+            // 保存先では、新しいファイルの既定にする。付けられなければ、絞ったまま置き換える。
+            match fs::metadata(destination) {
+                Ok(meta) => {
+                    let _ = fs::set_permissions(&self.path, meta.permissions());
+                }
+                Err(_) => give_default_mode(&self.path),
+            }
+            fs::rename(&self.path, destination).map_err(failed)?;
+            self.armed = false;
+            return Ok(());
+        }
+        give_default_mode(&self.path);
+        match fs::hard_link(&self.path, destination) {
+            // 同じ中身に名前が2つ付いた。一時ファイルの名前は `Drop` が消す。
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                Err(ExportFailure::DestinationChanged)
+            }
+            // リンクを作れない保存先（FAT など）。無いことを確かめてから付け替える。
+            Err(_) => {
+                if fs::symlink_metadata(destination).is_ok() {
+                    return Err(ExportFailure::DestinationChanged);
+                }
+                fs::rename(&self.path, destination).map_err(failed)?;
+                self.armed = false;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -492,6 +617,37 @@ impl Drop for TempFile {
         }
     }
 }
+
+/// 一時ファイルに、新しく作るファイルの既定の許可（umask で決まる）を付ける。新しい保存先へ
+/// 確定する直前に呼ぶ。標準ライブラリに umask を読む手段が無いので、最初の1回だけ、同じ
+/// フォルダに空の見本を既定の許可で作って読む。読めなければ、絞ったまま（本人だけ）にする。
+#[cfg(unix)]
+fn give_default_mode(temp: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let mode = MODE.get().copied().or_else(|| {
+        let mut probe = temp.as_os_str().to_owned();
+        probe.push(".mode");
+        let probe = PathBuf::from(probe);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .ok()?;
+        let mode = file
+            .metadata()
+            .map(|meta| meta.permissions().mode() & 0o777);
+        drop(file);
+        let _ = fs::remove_file(&probe);
+        Some(*MODE.get_or_init(|| mode.unwrap_or(0o600)))
+    });
+    if let Some(mode) = mode {
+        let _ = fs::set_permissions(temp, fs::Permissions::from_mode(mode));
+    }
+}
+
+#[cfg(not(unix))]
+fn give_default_mode(_temp: &Path) {}
 
 pub(crate) fn create_temp(destination: &Path) -> Result<(File, TempFile), String> {
     let parent = destination
@@ -508,7 +664,13 @@ pub(crate) fn create_temp(destination: &Path) -> Result<(File, TempFile), String
         tmp_name.push(name);
         tmp_name.push(format!(".{pid}.{seq}.tmp"));
         let path = parent.join(tmp_name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // 書いている間と検査の間、中身をほかの利用者に読ませない（元のファイルが絞ってあっても、
+        // 既定の許可で作ると、確定までの間は広い許可で置かれる）。確定のときに許可を付け直す。
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
             Ok(file) => return Ok((file, TempFile { path, armed: true })),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => {

@@ -56,6 +56,10 @@ pub struct RenderStats {
     pub texture_count: u32,
     /// 転送済みの画像を使って発行した面の描画命令の累計。
     pub textured_draws: u64,
+    /// 選択の印（`FLAG_PICKED`）をインスタンスへ書いた回数。選択が1つの範囲にまとまる間は 0。
+    pub picked_flag_writes: u64,
+    /// 基準でない選択の輪郭のパイプラインを作った回数。複数の範囲を選ぶまで 0。
+    pub dim_outline_pipelines: u64,
 }
 
 /// `add_primitives` の1回の上限。第1段階の1フレームの転送の予算と同じ。
@@ -138,6 +142,9 @@ pub struct SceneRenderer {
     shown: Option<Shown>,
     pending: Option<UploadJob>,
     selection: SelectionCache,
+    /// インスタンスに印を付けてある範囲と、付けた時点のインスタンスの世代。作り直すと印は
+    /// 消えるので、世代が違えば全部を付け直す。
+    picked: (Arc<[Range<u32>]>, u64),
     instance_generation: u64,
     stats: RenderStats,
     last_error: Option<RenderError>,
@@ -195,6 +202,7 @@ impl SceneRenderer {
             shown: None,
             pending: None,
             selection: SelectionCache::default(),
+            picked: (Arc::default(), 0),
             instance_generation: 0,
             in_flight: VecDeque::new(),
             stats: RenderStats::default(),
@@ -561,24 +569,37 @@ impl SceneRenderer {
         if slots.is_empty() {
             return;
         }
-        let mut sent = 0u64;
-        let mut run_start = 0usize;
-        for i in 1..=slots.len() {
-            if i == slots.len() || slots[i] != slots[i - 1] + 1 {
-                let first = slots[run_start] as usize;
-                let last = slots[i - 1] as usize;
-                let bytes: &[u8] = bytemuck::cast_slice(&list.raw[first..=last]);
-                queue.write_buffer(
-                    &instances.buffer,
-                    first as u64 * plan::INSTANCE_BYTES,
-                    bytes,
-                );
-                sent += bytes.len() as u64;
-                run_start = i;
-            }
-        }
-        self.stats.uploaded_bytes += sent;
+        self.stats.uploaded_bytes += write_slots(queue, instances, &slots);
         self.stats.instance_patches += 1;
+    }
+
+    /// 選択の印（`FLAG_PICKED`）を `others` に合わせる。前に付けた範囲との差だけを書き直す。
+    /// インスタンスを作り直した後（世代が違う）は、印が消えているので全部を付け直す。
+    /// `others` が前と同じで、作り直しも無ければ、何も送らない。
+    fn sync_picked(&mut self, queue: &wgpu::Queue, others: &Arc<[Range<u32>]>) {
+        let Some(instances) = self
+            .shown
+            .as_mut()
+            .and_then(|shown| shown.instances.as_mut())
+        else {
+            return;
+        };
+        let (applied, generation) = &self.picked;
+        let rebuilt = *generation != instances.generation;
+        if !rebuilt && (Arc::ptr_eq(applied, others) || applied == others) {
+            return;
+        }
+        let before: &[Range<u32>] = if rebuilt { &[] } else { applied };
+        let mut slots = Vec::new();
+        for (nodes, on) in instances::picked_diff(before, others) {
+            instances.list.set_picked(&nodes, on, &mut slots);
+        }
+        if !slots.is_empty() {
+            slots.sort_unstable();
+            self.stats.uploaded_bytes += write_slots(queue, instances, &slots);
+            self.stats.picked_flag_writes += 1;
+        }
+        self.picked = (Arc::clone(others), instances.generation);
     }
 
     /// いまの描画先の多重サンプル数。描画先がまだ無ければ `None`。
@@ -593,6 +614,7 @@ impl SceneRenderer {
         queue: &wgpu::Queue,
         frame: &FrameParams,
     ) -> RenderOutput<'_> {
+        self.sync_picked(queue, &frame.others);
         let max_dim = targets::MAX_DIMENSION.min(self.limits.max_texture_dimension_2d);
         let Some(size) = targets::fit_size(frame.size_px, max_dim) else {
             return self.current_output();
@@ -756,11 +778,24 @@ impl SceneRenderer {
             }
         }
         if let (Some((shown, instances)), Some(resources)) = (drawable, self.outline.as_ref())
-            && !selected.is_empty()
+            && (!selected.is_empty() || !frame.others.is_empty())
         {
-            let ranges = self
-                .selection
-                .ranges(&selected, instances.generation, &instances.list);
+            let ranges = self.selection.ranges(
+                &selected,
+                &frame.others,
+                frame.primary.as_ref(),
+                instances.generation,
+                &instances.list,
+            );
+            // 低い値のマスクのパイプラインは、基準でない選択を初めて描くときに作る。
+            let dim = if ranges.dim.is_empty() {
+                None
+            } else {
+                if pipelines.mask_dim.get().is_none() {
+                    self.stats.dim_outline_pipelines += 1;
+                }
+                Some(pipelines.mask_dim(device, &self.layouts))
+            };
             outline::encode(
                 &mut encoder,
                 pipelines,
@@ -770,6 +805,7 @@ impl SceneRenderer {
                 &shown.geometry,
                 &instances.buffer,
                 ranges,
+                dim,
             );
         }
         // 画面に出ていない間などは、GPUより速く描画を積めてしまう。未完了の分は
@@ -950,6 +986,28 @@ impl Image {
     }
 }
 
+/// `slots`（小さい順）のインスタンスを書き直す。隣り合う位置はまとめて1回で送る。返すのは
+/// 送ったバイト数。
+fn write_slots(queue: &wgpu::Queue, instances: &GpuInstances, slots: &[u32]) -> u64 {
+    let mut sent = 0u64;
+    let mut run_start = 0usize;
+    for i in 1..=slots.len() {
+        if i == slots.len() || slots[i] != slots[i - 1] + 1 {
+            let first = slots[run_start] as usize;
+            let last = slots[i - 1] as usize;
+            let bytes: &[u8] = bytemuck::cast_slice(&instances.list.raw[first..=last]);
+            queue.write_buffer(
+                &instances.buffer,
+                first as u64 * plan::INSTANCE_BYTES,
+                bytes,
+            );
+            sent += bytes.len() as u64;
+            run_start = i;
+        }
+    }
+    sent
+}
+
 /// 描画の定数を作る。変形中の差分の行列とその法線用の行列も、ここで1つの定数に入れる。
 fn frame_uniform(
     frame: &FrameParams,
@@ -962,8 +1020,17 @@ fn frame_uniform(
         .drag
         .as_ref()
         .filter(|drag| drag.nodes.start < drag.nodes.end);
+    // 選択の範囲が2つ以上のときは、印の付いたインスタンスにも同じ差分を掛ける（`drag.z`）。
     let (delta, range) = match drag {
-        Some(drag) => (drag.world_delta, [drag.nodes.start, drag.nodes.end, 0, 0]),
+        Some(drag) => (
+            drag.world_delta,
+            [
+                drag.nodes.start,
+                drag.nodes.end,
+                u32::from(!frame.others.is_empty()),
+                0,
+            ],
+        ),
         None => (Mat4::IDENTITY, [0; 4]),
     };
     let normal = instances::normal_matrix(&Affine3A::from_mat4(delta)).to_cols_array_2d();
@@ -1250,6 +1317,7 @@ mod failure_tests {
                 placed_triangles: u64::from(count) * 2,
             },
             warnings: Vec::new(),
+            source: Default::default(),
         }
     }
 
@@ -1267,6 +1335,8 @@ mod failure_tests {
             view_proj: proj * view,
             eye,
             selected: None,
+            others: Default::default(),
+            primary: None,
             clear: CLEAR,
             display: Default::default(),
             grid: Default::default(),
@@ -1467,6 +1537,8 @@ mod uniform_tests {
             view_proj: Mat4::IDENTITY,
             eye: Vec3::Z,
             selected: None,
+            others: Default::default(),
+            primary: None,
             clear: [0.0, 0.0, 0.0, 1.0],
             display: Default::default(),
             grid: Default::default(),
@@ -1544,5 +1616,39 @@ mod uniform_tests {
     #[test]
     fn frame_uniform_is_still_304_bytes() {
         assert_eq!(std::mem::size_of::<super::FrameUniform>(), 304);
+    }
+
+    /// 選択が1個（残りの範囲が空）なら、定数のバイト列は基準の範囲の有無によらず同じで、
+    /// 変形中の範囲の後ろ2つは 0 のまま（0.1.0 と同じ並び）。範囲が2つ以上のときだけ `drag.z` が立つ。
+    #[test]
+    fn single_selection_uniform_bytes_do_not_change() {
+        let drag = super::DragPreview {
+            nodes: 3..7,
+            world_delta: Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)),
+        };
+        let mut plain = frame(None);
+        plain.selected = Some(3..7);
+        plain.drag = Some(drag);
+        let mut with_primary = plain.clone();
+        with_primary.primary = Some(3..7);
+        let bytes = |f: &FrameParams| {
+            let selected = f.selected.clone().unwrap_or(0..0);
+            let u = frame_uniform(f, &selected, DisplayMode::Faces, Mat4::IDENTITY, false);
+            bytemuck::bytes_of(&u).to_vec()
+        };
+        let single = bytes(&plain);
+        assert_eq!(single, bytes(&with_primary));
+        let u = frame_uniform(&plain, &(3..7), DisplayMode::Faces, Mat4::IDENTITY, false);
+        assert_eq!(u.selected[..2], [3, 7]);
+        assert_eq!(u.drag, [3, 7, 0, 0]);
+
+        let mut many = with_primary.clone();
+        many.others = std::iter::once(9..10).collect();
+        let u = frame_uniform(&many, &(3..7), DisplayMode::Faces, Mat4::IDENTITY, false);
+        assert_eq!(u.drag, [3, 7, 1, 0]);
+        // 変形していなければ、範囲が複数でも定数は1個のときと同じ。
+        many.drag = None;
+        plain.drag = None;
+        assert_eq!(bytes(&many), bytes(&plain));
     }
 }

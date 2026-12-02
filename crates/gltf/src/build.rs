@@ -13,7 +13,8 @@ use gltf::json::validation::Checked;
 use gltf::json::{Accessor, Root};
 use model_reviewer_core::math::Aabb;
 use model_reviewer_core::scene::{
-    Draw, ImageSkipReason, LoadWarning, Model, ModelStats, Node, NodeId, PrimId, Primitive, Vertex,
+    Draw, ImageSkipReason, LoadWarning, Model, ModelStats, Node, NodeId, PrimId, Primitive,
+    SkinJoints, SourceFacts, Vertex,
 };
 use model_reviewer_core::texture::{
     IDENTITY_TRANSFORM, ImageHash, ImageId, ImageInfo, ImageSource, Mime, Mip, Sampling, TexId,
@@ -123,6 +124,7 @@ fn assemble_with_sources(
     for name in &opened.unknown_optional {
         warnings.push(LoadWarning::UnsupportedOptionalExtension { name: name.clone() });
     }
+    let (fixed_parents, moving_nodes) = fixed_parents(root)?;
     let model = Model {
         textures: assembly.textures,
         stats: ModelStats {
@@ -137,6 +139,30 @@ fn assemble_with_sources(
         primitives: assembly.primitives,
         bounds,
         warnings,
+        source: SourceFacts {
+            fixed_parents,
+            moving_nodes,
+            skins: root
+                .skins
+                .iter()
+                .map(|skin| {
+                    Ok(SkinJoints {
+                        joints: skin
+                            .joints
+                            .iter()
+                            .map(|joint| u32_index(joint.value()))
+                            .collect::<Result<_, LoadError>>()?,
+                        skeleton: skin
+                            .skeleton
+                            .map(|node| u32_index(node.value()))
+                            .transpose()?,
+                    })
+                })
+                .collect::<Result<_, LoadError>>()?,
+            other_scene_nodes: inspect::other_scene_nodes(root),
+            other_scene_roots: inspect::other_scene_roots(root),
+            payload_nodes: opened.payload_nodes.clone(),
+        },
     };
     Ok(Assembled {
         model,
@@ -879,6 +905,55 @@ fn mode_tag(mode: Mode) -> u8 {
     }
 }
 
+/// 親を替えられないノード（ファイルの中の番号。昇順）。スキンを持つノード、骨（`joints` と
+/// `skeleton`）、アニメーションの対象。親を替えると、骨の姿勢や動きの基準がずれる。
+///
+/// 2つ目は、そのうち自分の変形が変わりうるノード（骨と、位置・回転・大きさのアニメーションの
+/// 対象）。モーフの重みだけの対象とスキンを持つだけのノードは、子孫へ動きを渡さない。
+fn fixed_parents(root: &Root) -> Result<(Vec<u32>, Vec<u32>), LoadError> {
+    use gltf::json::animation::Property;
+    let mut fixed = vec![false; root.nodes.len()];
+    let mut moving = vec![false; root.nodes.len()];
+    let mut mark = |index: usize, moves: bool| {
+        if let Some(flag) = fixed.get_mut(index) {
+            *flag = true;
+            moving[index] |= moves;
+        }
+    };
+    for (index, node) in root.nodes.iter().enumerate() {
+        if node.skin.is_some() {
+            mark(index, false);
+        }
+    }
+    for skin in &root.skins {
+        for joint in &skin.joints {
+            mark(joint.value(), true);
+        }
+        if let Some(skeleton) = skin.skeleton {
+            mark(skeleton.value(), true);
+        }
+    }
+    for animation in &root.animations {
+        for channel in &animation.channels {
+            // 読めない種類は、動くものとして扱う。
+            let weights_only = matches!(
+                channel.target.path,
+                Checked::Valid(Property::MorphTargetWeights)
+            );
+            mark(channel.target.node.value(), !weights_only);
+        }
+    }
+    let listed = |flags: &[bool]| -> Result<Vec<u32>, LoadError> {
+        flags
+            .iter()
+            .enumerate()
+            .filter(|&(_, &flag)| flag)
+            .map(|(index, _)| u32_index(index))
+            .collect()
+    };
+    Ok((listed(&fixed)?, listed(&moving)?))
+}
+
 fn u32_index(index: usize) -> Result<u32, LoadError> {
     u32::try_from(index).map_err(|_| bad("アクセサ"))
 }
@@ -903,16 +978,21 @@ fn decode(root: &Root, bin: &[u8], info: PrimInfo) -> Result<Option<Built>, Load
         return Ok(None);
     }
     let triangles = triangle_len(indices.len())?;
+    // 外形は、面が使う頂点だけで作る。1つの頂点の控えを複数の描画で分け合うファイルでは、
+    // この描画が使わない頂点が `positions` に入る（外形に入れると、床置き・そろえる・STL の
+    // 座標の確かめが、描かれない点に引かれる）。
     let mut local_aabb = Aabb::empty();
+    for index in &indices {
+        if let Some(position) = positions.get(*index as usize) {
+            let point = Vec3::from(*position);
+            local_aabb.min = local_aabb.min.min(point);
+            local_aabb.max = local_aabb.max.max(point);
+        }
+    }
     let mut vertices = Vec::new();
     guard_len(positions.len(), std::mem::size_of::<Vertex>(), bin.len())?;
     vertices.reserve(positions.len());
     for (position, normal) in positions.iter().zip(normals) {
-        let point = Vec3::from(*position);
-        local_aabb = local_aabb.union(Aabb {
-            min: point,
-            max: point,
-        });
         vertices.push(Vertex {
             position: *position,
             normal,

@@ -24,6 +24,8 @@ pub struct DimsView {
     pub shape: Option<ShapeDims>,
     pub units: Units,
     pub doc_rev: u64,
+    /// 選んだ部品の数。2個以上なら `extent` は選択全体の外形で、`shape` は `None`。
+    pub count: usize,
 }
 
 /// 寸法を直せる図形の情報。
@@ -45,15 +47,26 @@ pub fn selection_dims(session: &Session) -> Option<DimsView> {
         .selection
         .filter(|id| (id.0 as usize) < doc.node_count())?;
     let node = doc.node(id)?;
-    let bounds = doc.subtree_bounds(id);
+    let count = session.picked_count();
+    // 外形は選択全体。図形の寸法は、選択が1個のときだけ。
+    let bounds = if count > 1 {
+        session.selection_bounds()
+    } else {
+        doc.subtree_bounds(id)
+    };
     let size = bounds.max - bounds.min;
     let extent = (!bounds.is_empty() && size.is_finite()).then(|| size.to_array());
     Some(DimsView {
         node: Some(node.key),
         extent,
-        shape: shape_dims(session, id),
+        shape: if count > 1 {
+            None
+        } else {
+            shape_dims(session, id)
+        },
         units: session.units,
         doc_rev: session.history.doc_rev(),
+        count,
     })
 }
 

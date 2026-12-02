@@ -35,7 +35,7 @@ Edit::SetColors { key: NodeKey, before: Vec<[f32; 4]>, rgb: [f32; 3] }   // 進�
 pub struct Applied { /* … */ pub recolored: Vec<Range<u32>> }            // 色だけが変わった部品の範囲
 ```
 - 約束: `linear_to_srgb8(srgb8_to_linear(c)) == c` が、256通りの値すべてで成り立つ（試験で固定する）。選んだ色が、次に欄へ出るときに同じ値で出る（要件3.11）。
-- `Edit::SetColors` は `changes_document()` が真、`changes_review()` が偽。`bytes()` は `before` の長さ × 16 を足す。選んだ範囲が大きくて履歴の上限を超えたら、今の決まり（実行したうえで履歴を空にし、「これより前へは戻せません」）に従う。
+- `Edit::SetColors` は `changes_document()` が真、`changes_review()` が偽。`bytes()` は `before` の長さ × 16 を足す。選んだ範囲が大きくて履歴の上限を超えたら、履歴の決まり（何も変えずに断り、理由を状態欄に出す。[データと履歴](../editor-foundation/design-data.md)）に従う。
 - `before` と描画の並びの対応は、履歴が1列であることに頼る（取り消すときの文書は、実行した直後と同じ形をしている）。数が合わなければ `InvalidPiece` で何も変えない。
 
 ## つなぎ方（`session::color`、`Command::SetColor`）

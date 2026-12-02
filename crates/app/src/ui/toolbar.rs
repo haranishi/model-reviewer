@@ -65,7 +65,7 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
             } else {
                 None
             },
-            Command::ExportGlbDialog,
+            Command::OpenExportPanel,
             out,
         );
         ui.add_space(8.0);

@@ -23,6 +23,10 @@ use crate::scene::{Draw, Model, NodeId, PrimId, Primitive, SceneRead};
 use crate::shapes::ShapeSpec;
 use crate::texture::{ImageHash, ImageId, ImageInfo, ImageSource, Mime, TexId, TexUse};
 
+mod batch;
+
+pub use batch::{Batch, Cut, GONE, Moved};
+
 /// 文書に保持する圧縮画像の合計の上限。
 pub const HELD_IMAGE_BYTE_LIMIT: u64 = 256 * 1024 * 1024;
 
@@ -35,6 +39,13 @@ pub struct NodeKey(pub u64);
 pub struct DrawLook {
     pub base_color: [f32; 4],
     pub tex: Option<TexId>,
+}
+
+/// 足した画像と貼り方の数の印（`Document::texture_mark`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureMark {
+    images: usize,
+    uses: usize,
 }
 
 /// 文書の部品1件（約200バイト）。名前は `Arc<str>` にして、表の作り直しで文字列を複製しない。
@@ -192,6 +203,8 @@ pub enum DocError {
     NotImplemented,
     /// 部分木・描画の内容や、形状・画像・貼り方の参照が文書と合わない。
     InvalidPiece,
+    /// 1回分の操作が、取り消しの記録の上限に入らない（反映した分は戻してある）。
+    OverHistoryLimit,
     /// 履歴の適用で、戻す注釈・視点の番号がすでに使われている。
     IdInUse(u64),
     /// 履歴の適用で、指す注釈・視点が無い。
@@ -335,6 +348,41 @@ impl Document {
         Ok(id)
     }
 
+    /// 足した画像と貼り方の数の印。`rollback_textures` に渡す。
+    pub fn texture_mark(&self) -> TextureMark {
+        TextureMark {
+            images: self.added_images.len(),
+            uses: self.added_tex_uses.len(),
+        }
+    }
+
+    /// 印の後に足した画像と貼り方を取り除き、保持バイト数を戻す。断った貼り付けが、文書の容量
+    /// （保持の上限 256 MiB）を使い続けないようにする。取り除く貼り方を指す描画が残っていたら
+    /// （編集が確定していたら）、何も変えずに偽を返す。
+    pub fn rollback_textures(&mut self, mark: TextureMark) -> bool {
+        if mark.images > self.added_images.len() || mark.uses > self.added_tex_uses.len() {
+            return false;
+        }
+        let first_use = (self.base.textures.uses.len() + mark.uses) as u32;
+        let first_image = (self.base.textures.images.len() + mark.images) as u32;
+        let use_kept = |tex: &TexUse| tex.image.is_none_or(|image| image.0 < first_image);
+        if self
+            .draws
+            .iter()
+            .any(|draw| draw.tex.is_some_and(|tex| tex.0 >= first_use))
+            || !self.added_tex_uses[..mark.uses].iter().all(use_kept)
+        {
+            return false;
+        }
+        for image in self.added_images.drain(mark.images..) {
+            if let ImageSource::Held(bytes) = &image.source {
+                self.held_image_bytes = self.held_image_bytes.saturating_sub(bytes.len() as u64);
+            }
+        }
+        self.added_tex_uses.truncate(mark.uses);
+        true
+    }
+
     /// 文書に保持している画像のバイト数。ファイル内の範囲だけで参照する画像は含まない。
     pub fn held_image_bytes(&self) -> u64 {
         self.held_image_bytes
@@ -390,29 +438,122 @@ impl Document {
             .fold(Aabb::empty(), |bounds, node| bounds.union(node.world_aabb))
     }
 
+    /// 部品と子孫の、頂点から求めたワールドの外形。`subtree_bounds` は部品ごとの箱を回した箱の
+    /// 和なので、回した部品では本当の端より外へ出る（「床に置く」「そろえる」が、存在しない角を
+    /// 合わせて、部品が浮く）。軸に沿って置いた部品は箱が正確なので、頂点を読まない。
+    /// 読むのは面が使う頂点だけ（描画に使わない頂点は外形に入れない）。
+    pub fn subtree_exact_bounds(&self, id: NodeId) -> Aabb {
+        let range = self.subtree(id);
+        let mut bounds = Aabb::empty();
+        for node in &self.nodes[range.start as usize..range.end as usize] {
+            let m = node.world.matrix3;
+            // ワールドのどの軸も、寄与する入力の軸が1つ以下なら、その軸の端は箱の端から決まる。
+            // 列（入力の軸）ごとに数えると、大きさ 0 の親の下で回した部品（2つの入力の軸が
+            // 同じワールドの軸へ落ちる）を、軸に沿うと見誤る。
+            let axis_aligned = (0..3).all(|row| {
+                [m.x_axis, m.y_axis, m.z_axis]
+                    .iter()
+                    .filter(|col| col[row] != 0.0)
+                    .count()
+                    <= 1
+            });
+            if axis_aligned || node.world_aabb.is_empty() {
+                bounds = bounds.union(node.world_aabb);
+                continue;
+            }
+            let draws = &self.draws[node.draws.start as usize..node.draws.end as usize];
+            for prim in draws.iter().filter_map(|draw| self.primitive(draw.prim)) {
+                for position in prim.used_positions() {
+                    let point = node
+                        .world
+                        .transform_point3(glam::Vec3::from_array(position));
+                    bounds.min = bounds.min.min(point);
+                    bounds.max = bounds.max.max(point);
+                }
+            }
+        }
+        bounds
+    }
+
     /// `local` を置き換え、その部品と子孫の `world`・`world_aabb` と全体の境界を作り直す。
     /// 返すのは書き換えた番号の範囲（部分更新に使う）。有限でなければ何もせず `NonFinite`。
     pub fn set_local(&mut self, key: NodeKey, local: Affine3A) -> Result<Range<u32>, DocError> {
-        if !local.is_finite() {
-            return Err(DocError::NonFinite);
-        }
+        let range = self.set_local_keeping_bounds(key, local)?;
+        self.recompute_bounds();
+        Ok(range)
+    }
+
+    /// `set_local` から、全体の境界の作り直しだけを抜いたもの。全体の境界は部品の数に比例する
+    /// ので、1回分の操作で多くの部品を動かすときは、これを並べたあとに `refresh_bounds` を1回
+    /// 呼ぶ（1,000 個を1個ずつ作り直すと、部品10万個で 0.3 秒かかった）。
+    pub(crate) fn set_local_keeping_bounds(
+        &mut self,
+        key: NodeKey,
+        local: Affine3A,
+    ) -> Result<Range<u32>, DocError> {
         let id = self.id_of(key).ok_or(DocError::UnknownKey(key))?;
         let start = id.0 as usize;
         let end = self.nodes[start].subtree_end as usize;
+        let placed = self
+            .place_subtree(start, local)
+            .ok_or(DocError::NonFinite)?;
         self.nodes[start].local = local;
-        for index in start..end {
-            let parent_world = match self.nodes[index].parent {
-                Some(parent) => self.nodes[parent.0 as usize].world,
-                None => Affine3A::IDENTITY,
-            };
-            let world = parent_world * self.nodes[index].local;
-            let aabb = self.draw_bounds(self.nodes[index].draws.clone(), &world);
-            let node = &mut self.nodes[index];
+        for (node, (world, aabb)) in self.nodes[start..end].iter_mut().zip(placed) {
             node.world = world;
             node.world_aabb = aabb;
         }
-        self.recompute_bounds();
         Ok(id.0..end as u32)
+    }
+
+    /// `local` を入れても、その部品と子孫の `world` と外形が全部有限のままなら真。親の行列が
+    /// 有限でも、倍率の大きい子で無限大になることがある。何も変えない。
+    pub fn keeps_finite(&self, key: NodeKey, local: Affine3A) -> bool {
+        self.id_of(key)
+            .is_some_and(|id| self.place_subtree(id.0 as usize, local).is_some())
+    }
+
+    /// `start` の部品に `local` を入れたときの、その部品と子孫の `world` と外形（部品の順）。
+    /// 1つでも有限でなければ `None`。先に全部を計算するので、断るときは文書に何も残らない。
+    fn place_subtree(&self, start: usize, local: Affine3A) -> Option<Vec<(Affine3A, Aabb)>> {
+        if !local.is_finite() {
+            return None;
+        }
+        let end = self.nodes[start].subtree_end as usize;
+        let mut placed: Vec<(Affine3A, Aabb)> = Vec::with_capacity(end - start);
+        for index in start..end {
+            let node = &self.nodes[index];
+            let parent_world = match node.parent {
+                Some(parent) if parent.0 as usize >= start && index > start => {
+                    placed[parent.0 as usize - start].0
+                }
+                Some(parent) => self.nodes[parent.0 as usize].world,
+                None => Affine3A::IDENTITY,
+            };
+            let own = if index == start { local } else { node.local };
+            let world = parent_world * own;
+            if !world.is_finite() {
+                return None;
+            }
+            let mut aabb = Aabb::empty();
+            let draws = self
+                .draws
+                .get(node.draws.start as usize..node.draws.end as usize)
+                .unwrap_or(&[]);
+            for prim in draws.iter().filter_map(|draw| self.primitive(draw.prim)) {
+                let moved = prim.local_aabb.transformed(&world);
+                if !moved.is_empty() && !(moved.min.is_finite() && moved.max.is_finite()) {
+                    return None;
+                }
+                aabb = aabb.union(moved);
+            }
+            placed.push((world, aabb));
+        }
+        Some(placed)
+    }
+
+    /// `set_local_keeping_bounds` のあとで、全体の境界を作り直す。
+    pub(crate) fn refresh_bounds(&mut self) {
+        self.recompute_bounds();
     }
 
     /// 部品とその子孫の、描画の基本色（部品の順、その中は描画の順）。
@@ -1020,7 +1161,7 @@ impl SceneRead for Document {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::scene::{ModelStats, Node};
+    use crate::scene::{ModelStats, Node, Vertex};
     use crate::texture::Textures;
     use glam::Vec3;
 
@@ -1110,8 +1251,87 @@ pub(crate) mod tests {
             bounds: Aabb::empty(),
             stats: ModelStats::default(),
             warnings: Vec::new(),
+            source: Default::default(),
         };
         Document::new(Arc::new(model))
+    }
+
+    /// 部品1個の文書。形状は三角形1枚（頂点 0〜2）と、面が使わない頂点（`spare`）。
+    fn one_triangle(world: Affine3A, corners: [[f32; 3]; 3], spare: [f32; 3]) -> Document {
+        let vertices: Vec<Vertex> = corners
+            .into_iter()
+            .chain([spare])
+            .map(|position| Vertex {
+                position,
+                normal: [0.0, 0.0, 1.0],
+            })
+            .collect();
+        let mut local_aabb = Aabb::empty();
+        for vertex in &vertices[..3] {
+            let point = Vec3::from_array(vertex.position);
+            local_aabb.min = local_aabb.min.min(point);
+            local_aabb.max = local_aabb.max.max(point);
+        }
+        let model = Model {
+            textures: Textures::default(),
+            nodes: vec![Node {
+                name: "板".to_owned(),
+                gltf_index: 0,
+                parent: None,
+                subtree_end: 1,
+                depth: 0,
+                local: world,
+                world,
+                draws: 0..1,
+                world_aabb: local_aabb.transformed(&world),
+            }],
+            draws: vec![Draw {
+                prim: PrimId(0),
+                base_color: RED,
+                tex: None,
+            }],
+            primitives: vec![Primitive {
+                vertices,
+                indices: vec![0, 1, 2],
+                local_aabb,
+                has_normals: true,
+            }],
+            bounds: Aabb::empty(),
+            stats: ModelStats::default(),
+            warnings: Vec::new(),
+            source: Default::default(),
+        };
+        Document::new(Arc::new(model))
+    }
+
+    /// 回した部品の外形は、面が使う頂点だけで決まる（使わない頂点が Y = -100 にあっても下がらない）。
+    #[test]
+    fn exact_bounds_ignore_vertices_no_face_uses() {
+        let doc = one_triangle(
+            Affine3A::from_rotation_z(0.3),
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0, -100.0, 0.0],
+        );
+        let bounds = doc.subtree_exact_bounds(NodeId(0));
+        assert!(bounds.min.y.abs() < 1e-6, "{bounds:?}");
+        assert!((bounds.max.y - 0.3f32.sin()).abs() < 1e-6, "{bounds:?}");
+    }
+
+    /// 大きさ 0 の親の下で回した部品は、列ごとに見ると成分が1つずつだが、2つの入力の軸が同じ
+    /// ワールドの軸へ落ちる。箱の角ではなく頂点で外形を作る（箱だと Y の下の端が -1.41 になる）。
+    #[test]
+    fn exact_bounds_read_vertices_when_two_axes_fall_on_one() {
+        let world = Affine3A::from_scale(Vec3::new(0.0, 1.0, 1.0))
+            * Affine3A::from_rotation_z(225.0f32.to_radians());
+        let doc = one_triangle(
+            world,
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+            [0.0, 0.0, 0.0],
+        );
+        let bounds = doc.subtree_exact_bounds(NodeId(0));
+        let low = -std::f32::consts::FRAC_1_SQRT_2;
+        assert!((bounds.min.y - low).abs() < 1e-5, "{bounds:?}");
+        assert!(bounds.max.y.abs() < 1e-5, "{bounds:?}");
     }
 
     fn all_colors(doc: &Document) -> Vec<[f32; 4]> {

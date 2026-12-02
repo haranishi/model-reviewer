@@ -8,8 +8,10 @@ use model_reviewer_core::scene::NodeId;
 
 use crate::keymap::{Action, Chord, Refusal};
 
+pub use model_reviewer_core::align::Anchor;
 pub use model_reviewer_core::camera::{Projection, ViewDir};
 pub use model_reviewer_core::gizmo::{Handle, Tool, Trs};
+pub use model_reviewer_core::measure::MeasureMode;
 pub use model_reviewer_core::section::{Axis, SectionPlane};
 pub use model_reviewer_core::shapes::ShapeKind;
 pub use model_reviewer_core::units::{UnitLabel, UpAxis};
@@ -38,7 +40,43 @@ pub enum Command {
     ViewClick {
         ndc: Vec2,
     },
+    /// 3D ビューの Shift とクリック。当たった部品を選択に足すか外す。何にも当たらなければ
+    /// 選択を変えない。計測と注釈の道具では `ViewClick` と同じ（点を置く）。
+    ViewClickAdd {
+        ndc: Vec2,
+    },
     Select(Option<NodeId>),
+    /// 選択に足す（基準になる）。すでに選ばれていれば外す。
+    SelectToggle(NodeId),
+    /// 並びをまとめて選ぶ（一覧の範囲選択）。`primary` が基準になる。
+    SelectRows {
+        ids: Vec<NodeId>,
+        primary: NodeId,
+    },
+    /// 見えている部品を全部選ぶ。
+    SelectAll,
+    /// 部品の名前を変える。前後の空白は落とし、空なら断る。
+    Rename {
+        node: NodeId,
+        name: String,
+    },
+    /// 選んだ部品を、新しい空の部品（まとめ役）の子にする。見た目は変えない。
+    Group,
+    /// 選んだまとめ役をばらす（子を外へ出し、まとめ役を取り除く）。
+    Ungroup,
+    /// 一覧の行のドラッグ。`node` が選択に入っていれば選択の全部を、入っていなければその行だけを、
+    /// `into` の子の末尾（`None` は一番上の階層）へ移す。見た目は変えない。
+    MoveInto {
+        node: NodeId,
+        into: Option<NodeId>,
+    },
+    /// ほかの部品の外形を、基準の部品の外形の同じ場所へ合わせる（2個以上を選んでいるとき）。
+    Align {
+        axis: Axis,
+        anchor: Anchor,
+    },
+    /// 選んだ部品それぞれの外形の下の端を、床の高さ（0）へ合わせる。
+    DropToFloor,
     SetVisible {
         node: NodeId,
         visible: bool,
@@ -117,9 +155,25 @@ pub enum Command {
     /// 保存先のダイアログを出す（画面側が処理し、`apply` は何もしない）。
     ExportGlbDialog,
     ExportGlb(PathBuf),
+    /// 小窓「書き出し」を開く（「書き出し」のボタンとキー）。形式は GLB に戻る。
+    OpenExportPanel,
+    CloseExportPanel,
+    /// 小窓で選んだ形式・単位・向き・範囲。
+    SetExportChoice(ExportChoice),
+    /// STL の保存先のダイアログを出す（画面側が処理し、`apply` は何もしない）。
+    ExportStlDialog,
+    /// STL の写しを書く。作業の対象と未書き出しの印は変えない。
+    ExportStl {
+        path: PathBuf,
+        choice: StlChoice,
+    },
+    /// STL の書き出しをやめる。
+    CancelExport,
 
     // ---- 第2段階：計測（session/measure.rs） ----
     ClearMeasure,
+    /// 計測の種類（距離・角度・円）を替える。置いた点は消える。履歴に入らない。
+    SetMeasureMode(MeasureMode),
     /// ファイルの単位（前提）を替える。GLB だけ。数値は換算しない。
     SetUnit(UnitLabel),
 
@@ -242,6 +296,40 @@ pub struct DialogButton {
     pub id: String,
     pub label: String,
     pub command: Command,
+}
+
+/// 書き出しの形式。GLB は続きの作業の土台、STL は渡すための写し。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportFormat {
+    #[default]
+    Glb,
+    Stl,
+}
+
+/// STL に書くときの単位・上の向き・範囲。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StlChoice {
+    pub unit: UnitLabel,
+    pub up: UpAxis,
+    /// 選んだ部品（とその下）だけを書く。
+    pub selected_only: bool,
+}
+
+impl Default for StlChoice {
+    fn default() -> Self {
+        Self {
+            unit: UnitLabel::Mm,
+            up: UpAxis::Z,
+            selected_only: false,
+        }
+    }
+}
+
+/// 小窓「書き出し」で選ぶもの。単位・向き・範囲は、同じ起動の間は覚える。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExportChoice {
+    pub format: ExportFormat,
+    pub stl: StlChoice,
 }
 
 #[derive(Clone, Debug, PartialEq)]

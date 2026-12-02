@@ -10,7 +10,7 @@ mod stress;
 mod textured;
 
 pub use pattern::{Pattern, jpeg_8x8, pattern_png};
-pub use rich::rich_glb;
+pub use rich::{rich_glb, rich_shared_scene_glb};
 pub use sample::{
     EXPECTED_WORLD_POSITIONS, MESH_COUNT, NODE_COUNT, NODE_NAMES, PLACED_TRIANGLES,
     PRIMITIVE_COUNT, UNIQUE_TRIANGLES, bytes as sample_bytes,

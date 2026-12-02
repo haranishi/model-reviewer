@@ -106,16 +106,9 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                 if unit.clicked() {
                     out.push(command);
                 }
-                if let Some(distance) = crate::session::measure_distance(session) {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "距離 {}",
-                            session.units.format(distance, 4)
-                        ))
-                        .color(theme::WARNING)
-                        .strong(),
-                    )
-                    .on_hover_text("計測の2点の距離（保存されません）");
+                if let Some(text) = measure_value_text(session) {
+                    ui.label(egui::RichText::new(text).color(theme::WARNING).strong())
+                        .on_hover_text("計測の値（保存されません）");
                 }
                 let count = session.simplification_warnings().count() + session.textures.warning_count();
                 if count > 0 {
@@ -146,10 +139,31 @@ pub fn show(ui: &mut egui::Ui, session: &Session, out: &mut Vec<Command>) {
                     .on_hover_text("選択中の部品");
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if session.stl_progress().is_some() {
+                    // STL の書き出しは途中でやめられる（保存先には何も残らない）。
+                    let response = ui.small_button("やめる");
+                    reg(ids::STATUS_EXPORT_CANCEL, &response);
+                    if response.clicked() {
+                        out.push(Command::CancelExport);
+                    }
+                }
                 show_middle(ui, session);
             });
         });
     });
+}
+
+/// STL の書き出しの進み具合（済んだ三角形の数 ÷ 全体）。閉じた形を調べている間は、そう書く。
+pub fn stl_progress_label(progress: crate::session::export_stl::StlProgress) -> String {
+    let (done, total) = (progress.done, progress.total);
+    let percent = (u128::from(done.min(total)) * 100)
+        .checked_div(u128::from(total))
+        .unwrap_or(0);
+    if progress.inspecting {
+        format!("STL の形を調べています {percent}%")
+    } else {
+        format!("STL を書き出し中 {percent}%")
+    }
 }
 
 fn show_middle(ui: &mut egui::Ui, session: &Session) {
@@ -157,6 +171,7 @@ fn show_middle(ui: &mut egui::Ui, session: &Session) {
         session
             .export_stage()
             .map(|stage| stage.label_ja().to_owned())
+            .or_else(|| session.stl_progress().map(stl_progress_label))
     });
     let (text, color) = if let Some(label) = phase {
         let reason = session
@@ -233,8 +248,8 @@ fn fixed_width(ui: &egui::Ui, session: &Session) -> f32 {
     if let SourceKind::Stl { up, .. } = session.source_kind {
         fixed += width(&stl_up_text(up), BUTTON_PAD);
     }
-    if let Some(distance) = crate::session::measure_distance(session) {
-        fixed += width(&format!("距離 {}", session.units.format(distance, 4)), 0.0);
+    if let Some(text) = measure_value_text(session) {
+        fixed += width(&text, 0.0);
     }
     if session.simplification_warnings().next().is_some() || session.textures.warning_count() > 0 {
         fixed += width("簡略表示 000 件", BUTTON_PAD);
@@ -356,6 +371,23 @@ pub fn stl_unit_text(unit: UnitLabel) -> String {
     format!("STL = {}（仮定）", unit.suffix())
 }
 
+/// 状態欄の右に出す計測の値（「距離 …」「角度 …」「直径 …」）。値が決まっていなければ `None`。
+pub fn measure_value_text(session: &Session) -> Option<String> {
+    if let Some(distance) = crate::session::measure_distance(session) {
+        return Some(format!("距離 {}", session.units.format(distance, 4)));
+    }
+    if let Some(Ok(angle)) = crate::session::measure_angle(session) {
+        return Some(format!(
+            "角度 {}",
+            super::measure_panel::format_angle(angle)
+        ));
+    }
+    if let Some(Ok(circle)) = crate::session::measure_circle(session) {
+        return Some(format!("直径 {}", session.units.format(circle.diameter, 4)));
+    }
+    None
+}
+
 fn unit_button_text(session: &Session) -> String {
     match session.source_kind {
         SourceKind::Glb | SourceKind::New => unit_text(session.units.source),
@@ -396,6 +428,11 @@ fn selected_name(session: &Session) -> Option<String> {
     const MAX_CHARS: usize = 14;
     let id = session.selection?;
     let doc = session.doc.as_ref()?;
+    // 複数のときは、名前の代わりに数を出す。
+    let count = session.picked_count();
+    if count > 1 {
+        return Some(format!("{} 個を選択", grouped(count as u64)));
+    }
     if id.0 as usize >= doc.node_count() {
         return None;
     }

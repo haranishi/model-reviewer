@@ -327,6 +327,54 @@ fn check_nodes(
     meshes.finish()
 }
 
+/// シーンの根から、`children` をたどって届くノードの番号（昇順）。
+fn reachable(root: &Value, scene: &Value) -> Vec<u64> {
+    let empty = Vec::new();
+    let nodes = root
+        .get("nodes")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let list = |value: Option<&Value>| -> Vec<u64> {
+        value
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default()
+    };
+    let mut seen = vec![false; nodes.len()];
+    let mut stack = list(scene.get("nodes"));
+    while let Some(index) = stack.pop() {
+        match seen.get_mut(index as usize) {
+            Some(flag) if !*flag => *flag = true,
+            _ => continue,
+        }
+        stack.extend(list(nodes[index as usize].get("children")));
+    }
+    (0u64..)
+        .zip(&seen)
+        .filter(|&(_, &flag)| flag)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// ノードごとの「どれかのノードの子か」。
+fn parented(root: &Value) -> Vec<bool> {
+    let empty = Vec::new();
+    let nodes = root
+        .get("nodes")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let mut flags = vec![false; nodes.len()];
+    for node in nodes {
+        let children = node.get("children").and_then(Value::as_array);
+        for child in children.into_iter().flatten().filter_map(Value::as_u64) {
+            if let Some(flag) = flags.get_mut(child as usize) {
+                *flag = true;
+            }
+        }
+    }
+    flags
+}
+
 /// 2. シーン。読み込みが使うシーンの根だけが変わり、ほかのシーンは等しい。
 fn check_scenes(
     old: &Value,
@@ -357,10 +405,30 @@ fn check_scenes(
         if old_scenes.len() != new_scenes.len() {
             return Err(fail("シーンの数が違います".to_owned()));
         }
+        // どのシーンの根にも、新しく親が付いていないこと（シーンの項目と届く部品が同じでも、
+        // 根が別の部品の子になれば、そのシーンでの位置が変わる）。元から親がある根は数えない。
+        let (old_parented, new_parented) = (parented(old), parented(new));
+        for (index, scene) in new_scenes.iter().enumerate() {
+            let roots = scene.get("nodes").and_then(Value::as_array);
+            for root in roots.into_iter().flatten().filter_map(Value::as_u64) {
+                let has = |flags: &[bool]| flags.get(root as usize).copied().unwrap_or(false);
+                if has(&new_parented) && !has(&old_parented) {
+                    return Err(fail(format!(
+                        "シーン {index} の根（ノード {root}）に親が付いています"
+                    )));
+                }
+            }
+        }
         for (index, (old_scene, new_scene)) in old_scenes.iter().zip(new_scenes).enumerate() {
             if index != base.scene_index {
                 if old_scene != new_scene {
                     return Err(fail(format!("使っていないシーン {index} が元と違います")));
+                }
+                // シーンの項目が同じでも、共有するノードの子が変われば、届く部品が変わる。
+                if reachable(old, old_scene) != reachable(new, new_scene) {
+                    return Err(fail(format!(
+                        "使っていないシーン {index} から届く部品が元と違います"
+                    )));
                 }
                 continue;
             }
@@ -945,5 +1013,21 @@ mod tests {
         ));
         let grown = sets(&[(0, 0.25), (1, 0.75), (2, 0.75)], &[]);
         assert!(!same_uv_sets(&prim, &grown, &prim, &want, false));
+    }
+
+    /// シーンの項目が同じでも、共有するノードの子が変われば、届く部品が変わる。
+    #[test]
+    fn reachable_follows_children_from_the_scene_roots() {
+        let parse = |text: &str| -> Value { gltf::json::deserialize::from_str(text).unwrap() };
+        let old =
+            parse(r#"{"scenes":[{"nodes":[0,1]},{"nodes":[0]}],"nodes":[{"children":[2]},{},{}]}"#);
+        let new =
+            parse(r#"{"scenes":[{"nodes":[0,1]},{"nodes":[0]}],"nodes":[{},{"children":[2]},{}]}"#);
+        assert_eq!(reachable(&old, &old["scenes"][1]), vec![0, 2]);
+        assert_eq!(reachable(&new, &new["scenes"][1]), vec![0]);
+        assert_eq!(reachable(&new, &new["scenes"][0]), vec![0, 1, 2]);
+        // 範囲の外の番号と、輪は無視する。
+        let odd = parse(r#"{"scenes":[{"nodes":[0,9]}],"nodes":[{"children":[0,1]},{}]}"#);
+        assert_eq!(reachable(&odd, &odd["scenes"][0]), vec![0, 1]);
     }
 }

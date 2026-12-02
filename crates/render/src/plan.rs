@@ -4,6 +4,7 @@
 //! 送るのは1回である（要件9.3）。
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 use model_reviewer_core::scene::{Model, PrimId, SceneRead, Vertex};
@@ -53,7 +54,12 @@ pub struct FrameParams {
     pub size_px: [u32; 2],
     pub view_proj: Mat4,
     pub eye: Vec3,
+    /// 定数で送る選択の範囲（選択の範囲のうち一番広い1つ）。選択が1個なら、その部分木。
     pub selected: Option<Range<u32>>,
+    /// 残りの選択の範囲。昇順で重ならない。既定は空（`FrameParams::no_others`）。
+    pub others: Arc<[Range<u32>]>,
+    /// 基準の部品の範囲（輪郭を太くする）。選択が1個なら `selected` と同じ。
+    pub primary: Option<Range<u32>>,
     pub clear: [f32; 4],
     /// 既定（`Faces`）は第1段階と同じ絵。
     pub display: DisplayMode,
@@ -63,6 +69,28 @@ pub struct FrameParams {
     pub drag: Option<DragPreview>,
     /// 断面。既定の `None` は第2段階と同じ絵（定数の `params.z`・`params.w` は 0）。
     pub section: Option<SectionPlane>,
+}
+
+/// 選択の範囲の並び（昇順で重ならない。`core::selection::SelectionSet::ranges`）を、描画の定数で
+/// 送る1つ（一番広い範囲。同じ広さなら前のもの）と、インスタンスの印で送る残りに分ける。
+/// 範囲が1つ以下なら残りは空で、選択が1個だった頃と同じ値になる。
+pub fn split_selection(ranges: &[Range<u32>]) -> (Option<Range<u32>>, Vec<Range<u32>>) {
+    let mut widest: Option<usize> = None;
+    for (index, range) in ranges.iter().enumerate() {
+        if range.is_empty() {
+            continue;
+        }
+        if widest.is_none_or(|best| range.len() > ranges[best].len()) {
+            widest = Some(index);
+        }
+    }
+    let others = ranges
+        .iter()
+        .enumerate()
+        .filter(|(index, range)| Some(*index) != widest && !range.is_empty())
+        .map(|(_, range)| range.clone())
+        .collect();
+    (widest.map(|index| ranges[index].clone()), others)
 }
 
 /// 描画の定数 `params` の z（断面の位置）と w（`SectionPlane::code`）。断面なしは必ず `[0, 0]`。

@@ -1,0 +1,9 @@
+{
+  "timeout_secs": 60,
+  "steps": [
+    {"op": "open_model", "path": "../../../assets/samples/review-sample.glb"},
+    {"op": "wait_idle"},
+    {"op": "drag_view", "from": [0.3, 0.5], "to": [0.7, 0.45], "frames": 300, "sample_every": 100},
+    {"op": "quit"}
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "feature_name": "shape-editing",
+  "created_at": "2026-11-29T00:00:00Z",
+  "updated_at": "2026-12-02T00:00:00Z",
+  "language": "ja",
+  "phase": "stage-a-implemented",
+  "release_gate": "段階A の実装と検証は済み。依頼者が 2026-12-02 に、決めてほしい4件（配布物の大きさ・閉じた形の検査・大きすぎる編集・軽さの判定のしかた）をおすすめの案で決め、取り込み（マージ）を指示した。配布（リリース）の前に残るのは、重いモデルでの STL（L12）の確認と、直しの後の版での初回表示・回転中の1コマ・編集の応答の測り直し。値は verification-a-lightness.md",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "approval_basis": "要件（第2版）は、依頼者の実装開始の指示（2026-12-01）で承認済みとした。設計とタスクは段階A（要件3〜6）の分だけを作り、依頼者の指示に沿って確認を挟まずに承認済みとして進める。段階B 以降の設計とタスクは未作成で、その段階に入る前に作る。要件5.6 の文の修正と要件1.15 の追加は、依頼者の決定（2026-12-02）による",
+  "ready_for_implementation": true,
+  "implementation_scope": "段階A（要件1〜6）",
+  "depends_on": "release-binaries",
+  "documents": {
+    "requirements": [
+      "requirements.md",
+      "requirements-lightness.md",
+      "requirements-a.md",
+      "requirements-b.md",
+      "requirements-c.md",
+      "requirements-later.md"
+    ],
+    "ux": "ux.md",
+    "design": [
+      "design-a.md",
+      "design-a-selection.md",
+      "design-a-data.md",
+      "design-a-automation.md",
+      "design-a-tree.md",
+      "design-a-ui.md",
+      "design-a-stl.md",
+      "design-a-lightness.md",
+      "design-a-testing.md",
+      "design-a-decisions.md"
+    ],
+    "tasks": [
+      "tasks-a.md",
+      "tasks-a-2.md"
+    ],
+    "verification": [
+      "verification-a.md",
+      "verification-a-criteria.md",
+      "verification-a-selection.md",
+      "verification-a-lightness.md"
+    ]
+  }
+}

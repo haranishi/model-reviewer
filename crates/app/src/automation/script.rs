@@ -53,6 +53,7 @@ pub(in crate::automation) fn load_script(script: &Path, out: &Path) -> Result<Sc
         inject_pending: false,
         staged: Vec::new(),
         waiting_note: None,
+        waited_export: false,
         settling: None,
         focus_seen: false,
         sample_waited: 0,
@@ -118,6 +119,49 @@ fn parse_step(value: &Value) -> Result<Step, String> {
             reject_unknown(map, &["op", "timeout_secs", "path", "relative_to"])?;
             Op::ExportGlb(parse_path(map, PathBase::Out)?)
         }
+        "export_stl" => {
+            reject_unknown(
+                map,
+                &[
+                    "op",
+                    "timeout_secs",
+                    "path",
+                    "relative_to",
+                    "unit",
+                    "up",
+                    "selected_only",
+                ],
+            )?;
+            let defaults = crate::command::StlChoice::default();
+            let unit = match map.get("unit").map(Value::as_str) {
+                None => defaults.unit,
+                Some(Some("mm")) => model_reviewer_core::units::UnitLabel::Mm,
+                Some(Some("cm")) => model_reviewer_core::units::UnitLabel::Cm,
+                Some(Some("m")) => model_reviewer_core::units::UnitLabel::M,
+                Some(_) => return Err("unit は mm、cm、m のいずれかです".to_owned()),
+            };
+            let up = match map.get("up") {
+                None => defaults.up,
+                Some(value) => value
+                    .as_str()
+                    .and_then(model_reviewer_core::units::UpAxis::from_key)
+                    .ok_or_else(|| "up は z、y のいずれかです".to_owned())?,
+            };
+            let selected_only = match map.get("selected_only") {
+                None => defaults.selected_only,
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| "selected_only は true か false です".to_owned())?,
+            };
+            Op::ExportStl {
+                path: parse_path(map, PathBase::Out)?,
+                choice: crate::command::StlChoice {
+                    unit,
+                    up,
+                    selected_only,
+                },
+            }
+        }
         "wait_idle" => {
             reject_unknown(map, &["op", "timeout_secs"])?;
             Op::WaitIdle
@@ -172,9 +216,10 @@ fn parse_step(value: &Value) -> Result<Step, String> {
             }
         }
         "click_widget" => {
-            reject_unknown(map, &["op", "timeout_secs", "name"])?;
+            reject_unknown(map, &["op", "timeout_secs", "name", "modifiers"])?;
             Op::ClickWidget {
                 name: required_string(map, "name")?,
+                modifiers: parse_modifiers(map.get("modifiers"))?,
             }
         }
         "drag_widget" => {
@@ -185,15 +230,32 @@ fn parse_step(value: &Value) -> Result<Step, String> {
                     "timeout_secs",
                     "name",
                     "delta",
+                    "to",
                     "button",
                     "modifiers",
                     "frames",
                     "sample_every",
                 ],
             )?;
+            // 行き先は、動かす量（`delta`）か、別の部品の名前（`to`）のどちらか1つで書く。
+            let to = match map.get("to") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or("to は部品の名前です")?,
+                ),
+            };
+            let delta = match (&to, map.contains_key("delta")) {
+                (Some(_), true) => return Err("delta と to は、どちらか1つを書きます".to_owned()),
+                (Some(_), false) => [0.0, 0.0],
+                (None, _) => parse_pair(map, "delta")?,
+            };
             Op::DragWidget {
                 name: required_string(map, "name")?,
-                delta: parse_pair(map, "delta")?,
+                delta,
+                to,
                 button: parse_button(map.get("button"))?,
                 modifiers: parse_modifiers(map.get("modifiers"))?,
                 frames: parse_frames(map.get("frames"))?,
@@ -229,6 +291,43 @@ fn parse_step(value: &Value) -> Result<Step, String> {
             Op::AssertState {
                 path: parse_path(map, PathBase::Script)?,
                 tolerance: parse_tolerance(map.get("tolerance"))?,
+            }
+        }
+        "assert_state_value" => {
+            reject_unknown(
+                map,
+                &["op", "timeout_secs", "pointer", "equals", "tolerance"],
+            )?;
+            let pointer = required_string(map, "pointer")?;
+            if !pointer.starts_with('/') {
+                return Err("pointer は / で始めます（例: /export_copy/triangles）".to_owned());
+            }
+            Op::AssertValue {
+                pointer,
+                equals: map
+                    .get("equals")
+                    .cloned()
+                    .ok_or_else(|| "equals が必要です".to_owned())?,
+                tolerance: parse_tolerance(map.get("tolerance"))?,
+            }
+        }
+        "select_parts" => {
+            reject_unknown(map, &["op", "timeout_secs", "first", "count", "step"])?;
+            let number = |name: &str, default: u32| match map.get(name) {
+                None => Ok(default),
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|number| u32::try_from(number).ok())
+                    .ok_or_else(|| format!("{name} は0以上の整数です")),
+            };
+            let step = number("step", 1)?;
+            if step == 0 {
+                return Err("step は1以上の整数です".to_owned());
+            }
+            Op::SelectParts {
+                first: number("first", 0)?,
+                count: number("count", 1)?,
+                step,
             }
         }
         "sample" => {

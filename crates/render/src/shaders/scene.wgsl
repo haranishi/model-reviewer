@@ -28,7 +28,7 @@ struct VertexOut {
 fn scene_vertex(v: VertexIn) -> VertexOut {
     var world = mat4x4<f32>(v.world0, v.world1, v.world2, v.world3);
     var normal_mat = mat3x3<f32>(v.normal0.xyz, v.normal1.xyz, v.normal2.xyz);
-    if (in_drag(v.ids.x)) {
+    if (in_drag(v.ids.x, v.ids.y)) {
         world = frame.drag_delta * world;
         normal_mat = frame.drag_normal * normal_mat;
     }
@@ -61,8 +61,8 @@ const CUT_COLOR: vec3<f32> = vec3<f32>(0.69387, 0.22323, 0.02416);
 const SKY: vec3<f32> = vec3<f32>(0.42, 0.45, 0.50);
 const GROUND: vec3<f32> = vec3<f32>(0.16, 0.15, 0.14);
 
-fn is_selected(node: u32) -> bool {
-    return node >= frame.selected.x && node < frame.selected.y;
+fn is_selected(ids: vec2<u32>) -> bool {
+    return (ids.x >= frame.selected.x && ids.x < frame.selected.y) || (ids.y & FLAG_PICKED) != 0u;
 }
 
 @fragment
@@ -101,7 +101,7 @@ fn shade_face(in: VertexOut, front: bool, face: vec3<f32>, base_rgb: vec3<f32>) 
     let diffuse = max(dot(n, light), 0.0);
     let ambient = mix(GROUND, SKY, n.y * 0.5 + 0.5);
     var rgb = base_rgb * (ambient * 0.55 + vec3<f32>(diffuse * 0.75));
-    if (is_selected(in.ids.x)) {
+    if (is_selected(in.ids)) {
         rgb = rgb * 1.35 + vec3<f32>(0.012);
     }
     return vec4<f32>(finish_color(rgb), frame.params.y);
@@ -116,7 +116,7 @@ fn fs_line(in: VertexOut) -> @location(0) vec4<f32> {
     var rgb: vec3<f32>;
     if (frame.selected.w == 2u) {
         rgb = mix(in.color.rgb, vec3<f32>(1.0), 0.35);
-        if (is_selected(in.ids.x)) {
+        if (is_selected(in.ids)) {
             rgb = mix(rgb, vec3<f32>(1.0), 0.5);
         }
     } else {

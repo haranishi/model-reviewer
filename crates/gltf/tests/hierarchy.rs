@@ -442,3 +442,54 @@ fn sample_wheels_rest_on_the_floor() {
         );
     }
 }
+
+/// 1つの頂点の控えを複数の描画で分け合うファイルでは、描画が使わない頂点が控えに入る。
+/// 外形は、面が使う頂点だけで作る（使わない頂点が Y = -100 にあっても、外形は下がらない）。
+#[test]
+fn bounds_follow_only_the_vertices_a_face_uses() {
+    let positions: [[f32; 3]; 4] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, -100.0, 0.0],
+    ];
+    let mut bin = Vec::new();
+    for value in positions.iter().flatten() {
+        bin.extend_from_slice(&value.to_le_bytes());
+    }
+    for index in [0u32, 1, 2] {
+        bin.extend_from_slice(&index.to_le_bytes());
+    }
+    let json = concat!(
+        r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"#,
+        r#""nodes":[{"mesh":0}],"#,
+        r#""meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"#,
+        r#""buffers":[{"byteLength":60}],"#,
+        r#""bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":48},"#,
+        r#"{"buffer":0,"byteOffset":48,"byteLength":12}],"#,
+        r#""accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","#,
+        r#""min":[0,-100,0],"max":[1,0,1]},"#,
+        r#"{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}]}"#
+    );
+    assert_eq!(bin.len(), 60);
+    let mut json = json.as_bytes().to_vec();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let mut glb = Vec::new();
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&((28 + json.len() + bin.len()) as u32).to_le_bytes());
+    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+
+    let model = load_glb(&glb).expect("load");
+    assert_eq!(model.primitives[0].vertices.len(), 4);
+    assert_eq!(model.primitives[0].local_aabb.min.y, 0.0);
+    assert_eq!(model.nodes[0].world_aabb.min.y, 0.0);
+    assert_eq!(model.bounds.min.y, 0.0);
+}

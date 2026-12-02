@@ -538,15 +538,30 @@ fn frame_params(session: &Session, shown: Option<&Arc<Model>>) -> FrameParams {
         (None, Some(model)) => model.bounds(),
         (None, None) => model_reviewer_core::math::Aabb::empty(),
     };
-    let selected = match (session.selection, doc) {
-        (Some(id), Some(doc)) if (id.0 as usize) < doc.node_count() => Some(doc.subtree(id)),
-        _ => None,
+    // 選択の範囲は、選択か部品の表が変わったときに `Session` が作って控えている（毎フレーム
+    // 作らない）。控えが合わないとき（試験が選択へ直に書いた直後）は、基準の部品1個として渡す。
+    let (selected, others, primary) = match (doc, session.frame_selection()) {
+        (Some(_), Some(ranges)) => (
+            ranges.selected.clone(),
+            Arc::clone(&ranges.others),
+            ranges.primary.clone(),
+        ),
+        (Some(doc), None) => {
+            let single = session
+                .selection
+                .filter(|id| (id.0 as usize) < doc.node_count())
+                .map(|id| doc.subtree(id));
+            (single.clone(), Arc::default(), single)
+        }
+        (None, _) => (None, Arc::default(), None),
     };
     FrameParams {
         size_px: session.viewport_px,
         view_proj: camera.proj(aspect, &bounds) * camera.view(),
         eye: camera.eye(),
+        primary,
         selected,
+        others,
         clear: theme::view_clear_linear(),
         display: session.display,
         grid: GridParams {
@@ -594,6 +609,56 @@ mod tests {
         session.apply(Command::NewDocument);
         assert!(session.model.is_some());
         assert!(frame_params(&session, None).grid.visible);
+    }
+
+    /// 選択が1個なら、描画へ渡す値は選択が1つだった頃と同じ（部分木の範囲1つ。残りは空で、
+    /// 確保もしない）。範囲が2つ以上なら、一番広い範囲を定数へ、残りを印へ分ける。
+    #[test]
+    fn frame_selection_is_one_range_for_a_single_part() {
+        use model_reviewer_core::review::ReviewState;
+        use model_reviewer_core::scene::NodeId;
+        let bytes = model_reviewer_testdata::sample_glb();
+        let model = Arc::new(model_reviewer_gltf::load_glb(&bytes).unwrap());
+        let mut session = Session::default();
+        session.viewport_px = [64, 48];
+        session.review = Some(ReviewState::new(&model));
+        session.set_model(Arc::clone(&model));
+        let none = frame_params(&session, Some(&model));
+        assert_eq!((none.selected, none.primary), (None, None));
+        assert!(none.others.is_empty());
+
+        // 車軸（2。子が2つ）を選ぶ。
+        session.apply(Command::Select(Some(NodeId(2))));
+        let single = frame_params(&session, Some(&model));
+        assert_eq!(single.selected, Some(2..5));
+        assert_eq!(single.primary, Some(2..5));
+        assert!(single.others.is_empty());
+        // 試験が選択へ直に書いた直後（控えが合わない）も、同じ値になる。
+        session.selection = Some(NodeId(9));
+        let direct = frame_params(&session, Some(&model));
+        assert_eq!(direct.selected, Some(9..11));
+        assert_eq!(direct.primary, Some(9..11));
+        // 表示中が別のモデルなら、強調しない。
+        assert_eq!(frame_params(&session, None).selected, None);
+
+        // 車軸（2）・その子（3）・ランプ（11）。子は親の範囲に入るので、範囲は2つ。
+        session.apply(Command::Select(Some(NodeId(2))));
+        session.apply(Command::SelectToggle(NodeId(11)));
+        session.apply(Command::SelectToggle(NodeId(3)));
+        let many = frame_params(&session, Some(&model));
+        assert_eq!(many.selected, Some(2..5));
+        assert_eq!(many.others.first(), Some(&(11..12)));
+        assert_eq!(many.others.len(), 1);
+        assert_eq!(many.primary, Some(3..4));
+        // 選択が変わらない間は、同じ並びを使い回す（毎フレーム作らない）。
+        let again = frame_params(&session, Some(&model));
+        assert!(Arc::ptr_eq(&many.others, &again.others));
+        // 隣り合う範囲は1つにつながり、印は要らない。
+        session.apply(Command::Select(Some(NodeId(9))));
+        session.apply(Command::SelectToggle(NodeId(11)));
+        let joined = frame_params(&session, Some(&model));
+        assert_eq!(joined.selected, Some(9..12));
+        assert!(joined.others.is_empty());
     }
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {

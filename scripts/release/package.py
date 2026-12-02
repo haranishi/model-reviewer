@@ -2,6 +2,7 @@
 
 import argparse
 import filecmp
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -10,8 +11,11 @@ import re
 from shutil import copyfile
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
+
+SIZE_BASELINE = Path(__file__).with_name("size-baseline.json")
 
 
 def macos_app(binary, root, version):
@@ -74,7 +78,48 @@ def archive_and_extract(system, root, archive, unpacked):
             packed.extractall(unpacked)
 
 
+def size_limit(baseline, platform):
+    """Largest allowed archive in bytes, or None when 0.1.0 had no such archive."""
+    base = baseline["bytes"].get(platform)
+    if base is None:
+        return None
+    return int(base * Fraction(baseline["ratios"][baseline["stage"]]))
+
+
+def check_size(size, platform, baseline):
+    limit = size_limit(baseline, platform)
+    if limit is None:
+        return f"{platform}: {size} bytes (no 0.1.0 archive to compare with; size not judged)"
+    if size > limit:
+        raise ValueError(
+            f"{platform}: {size} bytes exceeds the stage {baseline['stage']} limit of {limit} bytes "
+            f"({baseline['ratios'][baseline['stage']]} x {baseline['bytes'][platform]})")
+    return f"{platform}: {size} bytes (limit {limit})"
+
+
+def selftest():
+    baseline = {"stage": "A", "ratios": {"A": "1.03", "F": "1.20"}, "bytes": {"linux-x86_64": 1000}}
+    assert size_limit(baseline, "linux-x86_64") == 1030
+    check_size(1030, "linux-x86_64", baseline)  # exactly at the limit passes
+    try:
+        check_size(1031, "linux-x86_64", baseline)  # one byte over fails
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("one byte over the limit must fail")
+    assert "not judged" in check_size(5, "macos-arm64", baseline)
+    assert size_limit(dict(baseline, stage="F"), "linux-x86_64") == 1200
+    shipped = json.loads(SIZE_BASELINE.read_text())
+    assert shipped["stage"] in shipped["ratios"]
+    for platform in ("linux-x86_64", "macos-universal", "windows-x86_64"):
+        assert size_limit(shipped, platform) > shipped["bytes"][platform]
+    print("size selftest ok")
+
+
 def main():
+    if sys.argv[1:] == ["--selftest"]:
+        selftest()
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", choices=["macos", "windows", "linux"])
     parser.add_argument("binary", type=Path)
@@ -128,6 +173,8 @@ def main():
         if args.system == "macos":
             app = unpacked / root.name / "Model Reviewer.app"
             subprocess.run(["codesign", "--verify", "--strict", "--all-architectures", app], check=True)
+        print(check_size(archive.stat().st_size, platform, json.loads(SIZE_BASELINE.read_text())),
+              file=sys.stderr)
         if args.keep_unpacked:
             unpacked.rename(args.work / "unpacked")
         print(archive.replace(dist / archive.name))

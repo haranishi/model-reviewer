@@ -152,6 +152,11 @@ pub enum ExportNote {
     SkinnedNodesChanged {
         count: u32,
     },
+    /// スキンの付いた部品の写し。`skin` の番号を写すので、写しも元の骨で変形する
+    /// （骨の写しへは張り直さない）。
+    SkinnedCopies {
+        count: u32,
+    },
     /// 位置・回転・大きさに分けられず `matrix` で書いた部品。
     MatrixWritten {
         count: u32,

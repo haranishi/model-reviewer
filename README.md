@@ -18,7 +18,9 @@ The interface is in Japanese. The window of the 0.1.0 source build has been test
 - **View and apply textures** using embedded base-color PNG and JPEG images or your own image file. Apply an image to a part and its children using the model’s loaded UV coordinates or a repeating box projection centered on the part that keeps the image’s aspect ratio. Export embeds the image and writes box projections as UV coordinates. [Illustrated guide (Japanese)](docs/guide/12-texture.md)
 - **Move**: select a part, then drag a handle or type values in the transform panel. Move and rotate follow the floor axes; scale follows the part's own axes. Undo and redo.
 - **Add and remove**: add a box, sphere, cylinder or plane and set its dimensions (in mm, for example) in the Dimensions panel; selecting a part also shows its overall width, height and depth; duplicate or delete a part together with its children.
-- **Measure**: click two points to get the distance and the X, Y and Z differences. The pointer snaps to corners and edges (X turns it off). Measurements are not saved.
+- **Work on several parts**: Shift+click in the view (Cmd+click, Shift+click or Cmd+A in the list) to select several parts and move them together. Group and ungroup them under one parent, drag rows to reparent, rename, align edges or centers, and drop parts to the floor.
+- **Measure**: click two points to get the distance and the X, Y and Z differences. Three clicks give an angle, or the diameter and center of the circle through the three points. The pointer snaps to corners and edges (X turns it off). Measurements are not saved.
+- **Hand off as STL**: choose STL in the export panel, pick the unit (mm, cm, m) and the up axis (Z or Y), and write everything visible or only the selected parts as binary STL. The result says whether the shape is closed. The working file does not change.
 - **Section**: cut the model with one plane perpendicular to X, Y or Z to look inside. Drag the arrow or type the position.
 - Use the status bar to choose **display units** from file units, mm, cm and m. GLB uses metres. STL opens in mm with Z up. You can change either STL setting in the status bar if the file still matches what you opened.
 - **Review**: save notes, hidden parts and named views to a separate review JSON file.
@@ -40,6 +42,9 @@ The interface is in Japanese. The window of the 0.1.0 source build has been test
 | Tools | Column on the left | V select, G move, R rotate, S scale, M measure, N note |
 | Undo / redo | Toolbar buttons | Cmd+Z / Shift+Cmd+Z |
 | Duplicate / delete | | Cmd+D / Delete (Backspace) |
+| Add to or remove from the selection | Shift+click in the view, Cmd+click in the list | Cmd+A selects all |
+| Group / ungroup / rename | Drag a row onto a new parent; double-click a row to rename | Cmd+G / Shift+Cmd+G / F2 |
+| Export GLB or STL | Export button, then choose the format | Cmd+E |
 | Hide / show all | Eye icon, button | H / Shift+H |
 | Snapping on / off (measure tool) | Button next to the tool column | X |
 | Section view | Button above the view | C |
@@ -56,7 +61,9 @@ Reviews store hidden parts, notes, views, and the path and fingerprint of the so
 
 ## Limitations
 
-- You can start with an empty document and change a part’s base color. Vertex, edge and face editing, reparenting, multi-selection, angle measurement and auto-save are unavailable.
+- You can start with an empty document and change a part’s base color. Vertex, edge and face editing and auto-save are unavailable.
+- There is no box selection and no reordering among siblings. With several parts selected, the numeric fields are hidden and scaling is uniform.
+- STL carries no colors, images, names, hierarchy or notes. Printing an exported STL on a 3D printer has not been checked. The circle measurement is computed from the three clicked points; it does not read a hole or shaft size stored in the model.
 - External images, KTX2, WebP, non-base-color maps, vertex colors and alpha blending are unsupported. UV coordinates and metallic/roughness values cannot be edited. Skinned or morphed parts need a loaded UV mapping to accept an image.
 - Snapping only looks at the part under the pointer. The section view has a single axis-aligned plane; cut surfaces get a flat colour without caps or outlines, and open or inside-out meshes can show that colour elsewhere.
 - For animated parts, playback tools use the animation values instead of your transform. glTF ignores the node transform of skinned parts. The export result counts both.

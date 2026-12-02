@@ -32,6 +32,8 @@ fn frame() -> FrameParams {
         view_proj: proj * view,
         eye,
         selected: None,
+        others: Default::default(),
+        primary: None,
         clear: CLEAR,
         display: Default::default(),
         grid: Default::default(),

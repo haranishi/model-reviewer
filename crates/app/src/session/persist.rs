@@ -102,6 +102,7 @@ pub fn save_review(session: &mut Session, path: PathBuf) {
         return;
     }
     session.model_ref = Some(stamped);
+    session.remember_review_file(&destination);
     session.mark_review_saved();
     session.export_failed = false;
     session.dialog = None;
@@ -178,6 +179,8 @@ pub fn load_review(session: &mut Session, path: PathBuf) {
         }
     };
     let expected = identity_of(&file);
+    // 読めたレビューは、復元が途中で止まっても、書き出しの保存先にさせない。
+    session.remember_review_file(&path);
     // 同じ STL でも、単位か向きが違うと保存した視点が部品に合わない。
     let same_assumptions = match session.source_kind {
         super::SourceKind::Glb => true,
@@ -367,7 +370,7 @@ fn apply_in_place(session: &mut Session, file: &ReviewFile) {
             session.body_pending = false;
             session.advance_review_generation();
             session.review = Some(state);
-            session.selection = None;
+            super::parts::set_single(session, None);
             session.selected_annotation = None;
             session.annotate_mode = false;
             if session.tool == model_reviewer_core::gizmo::Tool::Annotate {

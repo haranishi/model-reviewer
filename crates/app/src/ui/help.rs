@@ -176,6 +176,33 @@ pub fn operation_rows(keys: &KeyLabels) -> Vec<[String; 4]> {
             "Esc で解除".to_owned(),
         ),
         (
+            "まとめて選ぶ（最後に選んだ部品が基準）",
+            "Shift＋クリックで足す・外す。一覧は Cmd（Ctrl）＋クリックで1行、Shift＋クリックで範囲",
+            "同じ",
+            "Cmd+A（Ctrl+A）ですべて".to_owned(),
+        ),
+        (
+            "部品の名前を変える",
+            "一覧の行をダブルクリック",
+            "同じ",
+            format!(
+                "{} → Enter で確定、Esc で戻す",
+                key_or_none(keys, Action::EditRename)
+            ),
+        ),
+        (
+            "部品をまとめる／ばらす",
+            "部品を選んでから、キーを押す",
+            "同じ",
+            keys_joined(keys, &[Action::EditGroup, Action::EditUngroup]),
+        ),
+        (
+            "部品を別の部品の中へ移す",
+            "一覧の行を、別の行へドラッグ。「部品」の見出しへ落とすと一番上の階層へ",
+            "同じ",
+            String::new(),
+        ),
+        (
             "全体表示／選択を表示／初期視点",
             "上部のボタン",
             "同じ",

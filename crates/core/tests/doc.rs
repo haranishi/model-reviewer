@@ -102,6 +102,7 @@ fn build(specs: &[(Option<usize>, Affine3A, Vec<u32>)], prims: Vec<Primitive>) -
         primitives: prims,
         bounds,
         warnings: Vec::new(),
+        source: Default::default(),
     }
 }
 
@@ -274,6 +275,36 @@ fn moving_a_part_moves_its_descendants_and_nothing_else() {
 
     doc.set_local(NodeKey(1), model.nodes[1].local).unwrap();
     assert_eq!(snapshot(&doc), before, "元の行列へ戻すとビット単位で戻る");
+}
+
+/// 親の行列が有限でも、子孫の行列や外形が有限でなくなる変更は、何も変えずに断る。
+#[test]
+fn a_change_that_breaks_a_descendant_is_refused_whole() {
+    let huge = Affine3A::from_scale(Vec3::new(2.0e38, 1.0, 1.0));
+    let wide = Affine3A::from_scale(Vec3::new(1.0e30, 1.0, 1.0));
+    let model = Arc::new(build(
+        &[
+            (None, Affine3A::IDENTITY, vec![]),
+            (Some(0), huge, vec![]),
+            (None, Affine3A::IDENTITY, vec![]),
+            (Some(2), wide, vec![0]),
+        ],
+        vec![prim(-1.0e8, 1.0e8)],
+    ));
+    let mut doc = Document::new(Arc::clone(&model));
+    let before = snapshot(&doc);
+    let double = Affine3A::from_scale(Vec3::splat(2.0));
+    let tenfold = Affine3A::from_scale(Vec3::splat(10.0));
+    // 子の行列が無限大になる。
+    assert!(!doc.keeps_finite(NodeKey(0), double));
+    assert_eq!(doc.set_local(NodeKey(0), double), Err(DocError::NonFinite));
+    // 行列は有限でも、外形が無限大になる。
+    assert!(!doc.keeps_finite(NodeKey(2), tenfold));
+    assert_eq!(doc.set_local(NodeKey(2), tenfold), Err(DocError::NonFinite));
+    assert_eq!(snapshot(&doc), before, "断ったときは何も変えない");
+    assert!(doc.keeps_finite(NodeKey(2), double));
+    doc.set_local(NodeKey(2), double).unwrap();
+    check_invariants(&doc);
 }
 
 /// 構造の変更の前後で、`Remap` が全部の古い番号を、同じ鍵の新しい番号へ移すこと。

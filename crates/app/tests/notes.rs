@@ -38,6 +38,7 @@ fn install(session: &mut Session, name: &str) {
             ..ModelStats::default()
         },
         warnings: Vec::new(),
+        source: Default::default(),
     });
     session.review = Some(ReviewState::new(&model));
     session.set_model(model);

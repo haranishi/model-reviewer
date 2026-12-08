@@ -1,5 +1,7 @@
 # model-reviewer
 
+> **Moved / 移転しました:** Development continues in [haranishi/oss-apps, under `apps/model-reviewer/`](https://github.com/haranishi/oss-apps/tree/main/apps/model-reviewer) (December 2026). Issues and pull requests are accepted there. This repository is kept as a read-only record, and the 0.1.0 downloads stay under Releases here. このリポジトリは [haranishi/oss-apps の `apps/model-reviewer/`](https://github.com/haranishi/oss-apps/tree/main/apps/model-reviewer) へ移しました。
+
 A lightweight desktop app for opening a 3D model you received (GLB or STL), checking it, moving parts or pasting images, and passing it on as GLB.
 
 ## Download

@@ -1,5 +1,7 @@
 # model-reviewer
 
+> **移転しました / Moved：** このリポジトリは [haranishi/oss-apps の `apps/model-reviewer/`](https://github.com/haranishi/oss-apps/tree/main/apps/model-reviewer) へ移しました（2026年12月）。開発と、Issue・PR の受け付けは移転先で続けます。ここは、それまでの記録として読み取り専用で残しています。0.1.0 の配布物は、このリポジトリの Releases に残しています。 Development continues in [haranishi/oss-apps](https://github.com/haranishi/oss-apps/tree/main/apps/model-reviewer); this repository is kept as a read-only record. The 0.1.0 downloads stay under Releases here.
+
 受け取った3Dモデル（GLB・STL）を開いて確かめ、部品を動かしたり画像を貼ったりして渡せる、軽いデスクトップアプリです。
 
 ## ダウンロード
